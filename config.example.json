@@ -1,0 +1,12 @@
+{
+  "port": 3211,
+  "bind": "127.0.0.1",
+  "rpcPort": 10086,
+  "keepWeixinRunning": true,
+  "weixinExecutable": "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+  "allowLegacyUiWrites": false,
+  "agentxAdmin": {
+    "pinDailyLimit": 400,
+    "contactDailyLimit": 5000
+  }
+}

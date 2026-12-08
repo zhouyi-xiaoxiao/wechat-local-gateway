@@ -1,0 +1,22 @@
+# secrets and runtime data — never commit
+api-key.txt
+read-api-key.txt
+config.json
+state/
+logs/
+work/
+staging/
+native-files/
+tasks/
+packages/
+*.log
+wechatauto_logs/
+@AutomationLog.txt
+# environments
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+# backups
+*.bak*
+*.pre-*

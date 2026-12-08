@@ -1,0 +1,2 @@
+# test fixture "selftest-abcdef0123456789" is a fake key used only in unit tests
+tests/test_selftest.py:generic-api-key:838

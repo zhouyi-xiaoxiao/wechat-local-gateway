@@ -1,0 +1,20 @@
+{
+  "name": "wechat-local-gateway-mcp",
+  "version": "1.1.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "check": "node --check src/mcp-server.mjs && python -m py_compile gateway.py",
+    "smoke:mcp": "node scripts/smoke-mcp.mjs",
+    "test:python": "python -m unittest discover -s tests -v",
+    "test:mcp": "node tests/test-mcp-behavior.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/server": "2.0.0",
+    "zod": "4.4.3"
+  }
+}
