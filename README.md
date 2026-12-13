@@ -113,3 +113,27 @@ node tests\test-mcp-behavior.mjs
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 
 **Disclaimer:** unofficial and not affiliated with Tencent/WeChat. Automating a personal WeChat account may violate WeChat's terms and can get the account restricted. Use only with your own account and data you are entitled to process, respect other people's privacy and local law, and never use it for spam. Provided as-is under the MIT License.
+
+## FAQ / Common Questions
+
+### Is this an official WeChat integration?
+No. It is an unofficial project built for a user-owned Windows desktop session. The existing account-risk and terms-of-service disclaimer remains in force.
+
+### What is the security boundary?
+The gateway binds to `127.0.0.1`, separates read-only and read-write keys, and keeps writes behind an explicit switch plus confirmation-oriented safeguards.
+
+### How do REST and MCP differ here?
+REST exposes the HTTP contract for scripts and services. MCP provides named tools for compatible assistants while using the same local gateway boundary.
+
+### Does it send messages by default?
+No. The documented configuration defaults to read-only behavior, and write automation must be enabled deliberately.
+
+## Related Projects & Author
+
+This repository is part of a local-first agent and messaging portfolio.
+
+- [feishu-standin](https://github.com/zhouyi-xiaoxiao/feishu-standin)
+- [wechat-local-gateway](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway)
+- [whatsapp-local-gateway](https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway)
+- [openclaw-foundry-socialos](https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos)
+- [Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)

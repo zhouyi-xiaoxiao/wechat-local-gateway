@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: "WeChat Local Gateway"
+message: "If you use this software, please cite the repository."
+type: software
+authors:
+  - family-names: Zhouyi
+    given-names: Xiaoxiao
+    affiliation: University of Bristol
+    website: https://zhouyixiaoxiao.com/
+repository-code: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
+url: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
+license: MIT
+keywords:
+  - wechat
+  - local-first
+  - agent-gateway
+  - mcp
+  - rest
+  - privacy
+  - loopback
+  - windows
+  - ui-automation
+  - sqlite
+abstract: "A loopback-only REST and MCP gateway for a logged-in WeChat desktop session, with read-only defaults and confirmed write operations."

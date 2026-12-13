@@ -1,0 +1,35 @@
+# WeChat Local Gateway
+> A loopback-only REST and MCP gateway for a logged-in WeChat desktop session, with read-only defaults and confirmed write operations.
+
+## Scope
+
+A loopback-only REST and MCP gateway for a logged-in WeChat desktop session, with read-only defaults and confirmed write operations.
+
+## Architecture
+
+Repository: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
+Local-first boundaries and existing disclaimers are authoritative.
+
+## Quickstart
+
+`app\selftest.py --no-writes`, `python -m unittest discover -s tests`, and `node app/tests/test-mcp-behavior.mjs`
+
+## Interfaces
+
+REST is the direct programmatic interface where documented. MCP exposes named tools for compatible agent clients. Use the repository documentation for exact routes and permissions.
+
+## Safety and privacy
+
+Keep credentials and message archives local, use only data you are entitled to process, and review the project disclaimer before enabling writes or external providers.
+
+## Related projects
+
+- feishu-standin: https://github.com/zhouyi-xiaoxiao/feishu-standin
+- wechat-local-gateway: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
+- whatsapp-local-gateway: https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway
+- openclaw-foundry-socialos: https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos
+- Author and canonical profile: https://zhouyixiaoxiao.com/
+
+## Citation
+
+- Cite WeChat Local Gateway with `CITATION.cff`.
