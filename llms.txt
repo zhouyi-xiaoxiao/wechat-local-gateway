@@ -1,35 +1,26 @@
 # WeChat Local Gateway
-> A loopback-only REST and MCP gateway for a logged-in WeChat desktop session, with read-only defaults and confirmed write operations.
 
-## Scope
+> REST and MCP access, on this computer only, to a logged-in WeChat 4.x for Windows desktop client. Reading works out of the box; writing is off until the owner turns it on.
 
-A loopback-only REST and MCP gateway for a logged-in WeChat desktop session, with read-only defaults and confirmed write operations.
+Unofficial project. Automating a personal WeChat account may break WeChat's terms and get the account restricted. Use it only with your own account and data you are entitled to process.
 
-## Architecture
+## Docs
 
-Repository: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
-Local-first boundaries and existing disclaimers are authoritative.
+- [README](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway/blob/main/README.md): installation, configuration, write limits, tests, known limitations (Chinese, English summary at the end)
+- [API](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway/blob/main/docs/API.md): every REST route, error codes and daily limits (Chinese)
+- [Changelog](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway/blob/main/CHANGELOG.md)
+- [Security policy](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway/blob/main/SECURITY.md)
 
-## Quickstart
+## Facts an agent needs
 
-`app\selftest.py --no-writes`, `python -m unittest discover -s tests`, and `node app/tests/test-mcp-behavior.mjs`
+- Base URL `http://127.0.0.1:3211`; send the key as `Authorization: Bearer <key>` or `X-API-Key`. Call `GET /v1/capabilities` first.
+- `read-api-key.txt` can only read. `api-key.txt` can also write. Give agents the read-only key unless they must write.
+- Writes need `allowLegacyUiWrites: true` and the owner's account id in `ownerWxid`, both in `config.json`. Otherwise they return 503 or 423.
+- `POST /v1/messages/text` needs `Idempotency-Key` and `X-Text-SHA256`; a group also needs `confirmation`.
+- The MCP server is `app/src/mcp-server.mjs` (stdio). Its only write tool is `wechat_send_text`.
+- Daily limits answer 429 with `Retry-After`: 20 messages, 200 contact edits, 120 pin or mute changes by default.
 
-## Interfaces
+## Tests
 
-REST is the direct programmatic interface where documented. MCP exposes named tools for compatible agent clients. Use the repository documentation for exact routes and permissions.
-
-## Safety and privacy
-
-Keep credentials and message archives local, use only data you are entitled to process, and review the project disclaimer before enabling writes or external providers.
-
-## Related projects
-
-- feishu-standin: https://github.com/zhouyi-xiaoxiao/feishu-standin
-- wechat-local-gateway: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
-- whatsapp-local-gateway: https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway
-- openclaw-foundry-socialos: https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos
-- Author and canonical profile: https://zhouyixiaoxiao.com/
-
-## Citation
-
-- Cite WeChat Local Gateway with `CITATION.cff`.
+- Python 3.12: `python -m pip install -r requirements-test.txt`, then `python -m unittest discover -s tests` in `app/` and again in the repository root
+- Node.js 24: `npm ci`, then `node tests/test-mcp-behavior.mjs`, both in `app/`
