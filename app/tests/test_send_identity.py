@@ -126,15 +126,16 @@ class FakeWeixin:
 
     ``chats``: {username: (session cell name, chat title)}; ``search``: {query: [(row name,
     username)]}; File Transfer can always be searched.  A click on a chat in ``ignored``
-    changes nothing.  ``sent`` records (username whose chat was open, text).
+    changes nothing; other clicks take ``delay`` seconds to show.  ``sent`` records (username whose chat was open, text).
     """
 
-    def __init__(self, chats, opened, *, in_session_list=None, search=None, ignored=()):
+    def __init__(self, chats, opened, *, in_session_list=None, search=None, ignored=(), delay=0):
         self.window = Control(NativeWindowHandle=100, ClassName="mmui::MainWindow")
         self.session_list = Control(self.window, AutomationId="session_list")
         self.search_box = SearchBox(self.window)
         self.search = {FILE_TRANSFER: [(FILE_TRANSFER, "filehelper")], **(search or {})}
         self.opened, self.sent, self.clicked, self.ignored = opened, [], [], ignored
+        self.delay, self.switch = delay, None  # switch: (time it shows, username)
         self.inputs = {}
         in_session_list = chats if in_session_list is None else in_session_list
         everyone = {**chats, "filehelper": (FILE_TRANSFER, FILE_TRANSFER)}
@@ -147,7 +148,12 @@ class FakeWeixin:
             SendButton(box, on_send=self.press_send)
 
     # -- what the user would see happen
+    def settle(self):
+        if self.switch and bridge.time.time() >= self.switch[0]:
+            self.opened, self.switch = self.switch[1], None
+
     def press_send(self):
+        self.settle()
         edit = self.inputs[self.opened]
         self.sent.append((self.opened, edit.Value))
         edit.Value = ""
@@ -155,13 +161,15 @@ class FakeWeixin:
     def click(self, control):
         self.clicked.append(control.opens)
         if control.opens not in self.ignored:
-            self.opened = control.opens
+            self.switch = (bridge.time.time() + self.delay, control.opens)
+            self.settle()
 
     # -- wechatauto's WeChatUIA surface
     def _find_main(self):
         return self.window
 
     def _chat_input(self, window):
+        self.settle()
         return self.inputs[self.opened]
 
     def _search_box(self, window):
@@ -331,6 +339,23 @@ class PersonalSendTests(SendIdentityCase):
         with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
             ui.send(self.profile(people + [(room, "", "", "", GROUP)], members={room: members}), "wxid_a")
         self.assertEqual((ui.sent, ui.clicked), ([], []))
+        # A member whose own name has the separator in it reads the same.
+        joined = [("wxid_a", "", "甲、乙、丙", "", FRIEND), ("wxid_z", "", "甲、乙", "", FRIEND),
+                  ("wxid_l", "", "丙", "", FRIEND), ("wxid_me", "", "Me", "", FRIEND), (room, "", "", "", GROUP)]
+        with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
+            bridge.resolve_send_target(self.profile(joined, members={room: members}), "wxid_a")
+        # Members that cannot be read count as a double.
+        unreadable = self.profile(people)
+        opener = unreadable._open
+
+        def without_members(rel):
+            conn = opener(rel)
+            if rel.startswith("contact"):
+                conn.execute("DROP TABLE IF EXISTS chatroom_member")
+            return conn
+        unreadable._open = without_members
+        with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
+            bridge.resolve_send_target(unreadable, "wxid_a")
         # The group has a name of its own, or other members: the title is free again.
         named = self.profile(people + [(room, "", "周末爬山", "", GROUP)], members={room: members})
         other = self.profile(people + [(room, "", "", "", GROUP)], members={room: ["wxid_me", "wxid_l", "wxid_a"]})
@@ -392,6 +417,10 @@ class PersonalSendTests(SendIdentityCase):
                 ui = FakeWeixin({"wxid_b": (remark or FILE_TRANSFER, FILE_TRANSFER)}, opened="wxid_b")
                 ui.send(db, "filehelper")
                 self.assertEqual((ui.sent, ui.clicked), ([("filehelper", "hello")], ["filehelper"]))
+        # A slow switch: the title was right all along, so it cannot show when the chat changed.
+        ui = FakeWeixin({"wxid_b": (FILE_TRANSFER, FILE_TRANSFER)}, opened="wxid_b", delay=1.5)
+        ui.send(db, "filehelper")
+        self.assertEqual(ui.sent, [("filehelper", "hello")])
         # A message for somebody who is shown under that name: no title tells them from File Transfer.
         db = self.profile([("filehelper", "", FILE_TRANSFER, "", FRIEND),
                            ("wxid_b", "transfer_fixture", FILE_TRANSFER, "", FRIEND)])
@@ -413,6 +442,23 @@ class GroupSendTests(SendIdentityCase):
                 with self.assertRaisesRegex(bridge.SendOperationError, "group identity ambiguous"):
                     ui.send(db, "900002@chatroom")
                 self.assertEqual((ui.sent, ui.clicked), ([], []))
+
+
+    def test_group_named_like_the_title_of_an_unnamed_group_is_refused(self):
+        people = [("wxid_z", "", "张三", "", FRIEND), ("wxid_l", "", "李四", "", FRIEND),
+                  ("wxid_me", "", "Me", "", FRIEND)]
+        named, unnamed = "900002@chatroom", "900003@chatroom"
+        groups = [(named, "", "张三、李四", "", GROUP), (unnamed, "", "", "", GROUP)]
+        chats = {named: ("张三、李四", "张三、李四"), unnamed: ("张三、李四", "张三、李四")}
+        ui = FakeWeixin(chats, opened=unnamed)
+        db = self.profile(people + groups, members={named: ["wxid_me", "wxid_z"],
+                                                    unnamed: ["wxid_me", "wxid_z", "wxid_l"]})
+        with self.assertRaisesRegex(bridge.SendOperationError, "group identity ambiguous"):
+            ui.send(db, named)
+        self.assertEqual((ui.sent, ui.clicked), ([], []))
+        # Without that unnamed group the name is fine.
+        db = self.profile(people + groups[:1], members={named: ["wxid_me", "wxid_z"]})
+        self.assertIsNone(bridge.resolve_send_target(db, named)["identityConflict"])
 
 
 class NavigationDiagnosticTests(SendIdentityCase):

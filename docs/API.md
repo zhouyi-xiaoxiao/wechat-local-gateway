@@ -71,7 +71,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 | `contactDailyLimit` | 200 | 备注、标签、电话、新建标签；两次之间至少隔 8 秒 |
 | `pinDailyLimit` | 120 | 置顶、免打扰 |
 
-三项都必须是 1 以上的整数，否则网关照常启动，但所有写接口返回 503。建群不受这三项限制。`contactWriteKinds` 决定哪些写入算进 `contactDailyLimit`，不要写成空的，否则备注、标签、电话就没有上限了。
+三项都必须是 1 以上的整数，否则网关照常启动，但所有写接口返回 503。建群不受这三项限制。`contactWriteKinds` 决定哪些写入算进 `contactDailyLimit`，不要写成空的，否则备注、标签、电话、新建标签的每日上限和 8 秒间隔都不起作用。
 
 **只由用户命令触发**：`/v1/sessions/mute` 与 `/v1/messages/text-at` 必须带 `confirmation:"USER_COMMAND"`（否则 400）；mute 另需 `userCommandSeq`（触发它的命令编号）。两者都不进 `/v1/jobs` 队列。text-at 未经现场验证，界面模块默认 503（`acceptUnverifiedUi:true` 才执行）。
 

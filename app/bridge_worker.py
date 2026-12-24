@@ -2265,7 +2265,7 @@ def _name_used_elsewhere(conn, username: str, name: str) -> bool:
     )
 
 
-def _named_group_conflict(conn, receiver: str, title: str):
+def _named_group_conflict(conn, receiver: str, title: str, self_username=None):
     """Why a named group's title cannot identify ``receiver`` uniquely, or None.
 
     Any other chat (person or group) shown under the same title would make the
@@ -2274,6 +2274,8 @@ def _named_group_conflict(conn, receiver: str, title: str):
     try:
         if _name_used_elsewhere(conn, receiver, title):
             return "another chat has the same title"
+        if _titles_unnamed_group(conn, title, self_username):
+            return "an unnamed group is titled with the same member names"
     except Exception as exc:
         return f"identity collision check failed ({type(exc).__name__})"
     return None
@@ -2357,17 +2359,16 @@ def _usernames_with_session(db, usernames) -> set[str] | None:
     return found
 
 
-def _titles_unnamed_group(db, conn, name: str) -> bool:
+def _titles_unnamed_group(conn, name: str, self_username) -> bool:
     """True when a group without a name of its own is titled ``name`` (unreadable = True).
 
-    Weixin titles such a group with its other members' names joined by 、, and
-    somebody may have the same text as remark or nickname.
+    Weixin titles such a group with its other members' names joined by 、.  A
+    person's nickname or the name of another group may read the same.
     """
     wanted = [sorted(_group_title_parts(form)) for form in _name_forms(name) if GROUP_TITLE_SEPARATOR in form]
     if not wanted:
         return False
     try:
-        self_username = db.get_self_info().get("username")
         rooms = {}
         for room_id, member, remark, nickname in conn.execute(
             "SELECT m.room_id, c.username, c.remark, c.nick_name FROM chatroom_member m "
@@ -2375,9 +2376,9 @@ def _titles_unnamed_group(db, conn, name: str) -> bool:
             "LEFT JOIN contact g ON g.username=r.username "
             "WHERE COALESCE(NULLIF(g.remark,''),g.nick_name,'')=''"
         ):
-            if member != self_username:
-                rooms.setdefault(room_id, []).append(_norm_name(remark or nickname or member))
-        return any(sorted(members) in wanted for members in rooms.values())
+            if member != self_username:  # a member's own name may contain 、 too
+                rooms.setdefault(room_id, []).extend(_group_title_parts(_norm_name(remark or nickname or member)))
+        return any(sorted(parts) in wanted for parts in rooms.values())
     except Exception:
         return True
 
@@ -2413,7 +2414,10 @@ def _names_other_chats_use(db, conn, username: str, names) -> tuple[set[str], se
     sessions = _usernames_with_session(db, strangers) if strangers else set()
     windowless = set() if sessions is None else strangers - sessions
     shown = {name for name, displayed, user in hits if displayed and user not in windowless}
-    shown |= {name for name in names if _titles_unnamed_group(db, conn, name)}
+    listed = [name for name in names if GROUP_TITLE_SEPARATOR in name]
+    if listed:
+        self_username = db.get_self_info().get("username")
+        shown |= {name for name in listed if _titles_unnamed_group(conn, name, self_username)}
     hidden = {name for name, displayed, user in hits if not displayed and user not in windowless}
     return shown, hidden
 
@@ -2681,7 +2685,7 @@ def resolve_send_target(db, receiver: str, *, allow_id_search: bool = False) -> 
                                         or _group_title_matches(group_title, display_names)):
                         group_title = ""
                     if group_title:
-                        identity_conflict = _named_group_conflict(conn, receiver, group_title)
+                        identity_conflict = _named_group_conflict(conn, receiver, group_title, self_username)
                     else:
                         identity_conflict = _group_identity_conflict(
                             conn, receiver, row["id"], display_names, self_username
@@ -4307,12 +4311,17 @@ def _open_chat_window_message(driver, window, target: dict, nav: dict | None = N
     raise RuntimeError("Weixin did not open the exact requested chat")
 
 
+SAME_TITLE_SETTLE_S = 2.0  # time for Weixin to switch chats when the title cannot show that it did
+
+
 def _open_send_target(driver, window, target: dict, nav: dict) -> bool:
     """_open_chat_window_message for a send, where the title alone proves who is open.
 
     If another chat can have the target's title and a chat with that title is
     open, a click that Weixin ignores would look like success.  So File Transfer
-    is opened first, and nothing is sent while the title stays the same.
+    is opened first, and nothing is sent while the title stays the same.  For
+    File Transfer itself there is no neutral chat to open first (any other chat
+    would be marked as read), so a possible double only gets time to go away.
     """
     if target.get("alwaysSearch") and not target.get("isGroup") and not target.get("functionItem"):
         def same_title():
@@ -4327,7 +4336,10 @@ def _open_send_target(driver, window, target: dict, nav: dict) -> bool:
             if same_title():
                 raise SendOperationError("The open chat has the same title and may be somebody else's",
                                          stage="navigate", dispatch_attempted=False)
-    return _open_chat_window_message(driver, window, target, nav)
+    opened = _open_chat_window_message(driver, window, target, nav)
+    if target.get("functionItem") and target.get("nameClash"):
+        time.sleep(SAME_TITLE_SETTLE_S)
+    return opened
 
 
 def _personal_control_hwnd(control) -> int:
