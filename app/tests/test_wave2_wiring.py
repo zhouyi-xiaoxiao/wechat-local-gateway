@@ -67,7 +67,7 @@ class PriorityLockTests(unittest.TestCase):
         order, threads = [], []
 
         def wait(name, tag):
-            self.assertTrue(lock.acquire(timeout=5, priority=name))
+            self.assertTrue(lock.acquire(timeout=300, priority=name))
             order.append(tag)
             lock.release()
 
@@ -76,10 +76,12 @@ class PriorityLockTests(unittest.TestCase):
             thread = threading.Thread(target=wait, args=(name, tag))
             thread.start()
             threads.append(thread)
-            time.sleep(0.05)
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline and sum(lock.snapshot()["waiting"].values()) < len(threads):
+                time.sleep(0.01)  # queued before the next one arrives
         lock.release()
         for thread in threads:
-            thread.join(5)
+            thread.join(300)
         self.assertEqual(order, ["send", "ui", "hook", "read1", "read2", "bulk"])
 
     def test_timeout_leaves_queue_clean(self):
@@ -145,7 +147,7 @@ class Wave2GatewayTests(unittest.TestCase):
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", data=data,
                                          headers=headers, method=method or ("POST" if body is not None else "GET"))
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=300) as response:
                 return response.status, json.loads(response.read()), dict(response.headers)
         except urllib.error.HTTPError as exc:
             payload = json.loads(exc.read() or b"{}")

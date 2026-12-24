@@ -39,7 +39,7 @@ OWNER = "wxid_owner0000001"
 T0 = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc).timestamp()
 SEQ1 = "s:1796300000000:0:101"
 SEQ2 = "s:1796300000500:0:102"
-JINGHUA = "90000000001@chatroom"
+STUDY_GROUP = "90000000001@chatroom"
 BOT = "wxid_botbotbot1234"
 KEY = "fa-execute-" + "a" * 24
 KEY2 = "fa-execute-" + "b" * 24
@@ -92,7 +92,7 @@ class FakeWorker:
 
 
 def friend_body(mode="execute", **over):
-    body = {"source": {"kind": "card", "chatId": "merrycat", "localId": 8}, "expectedNickname": "示例服务号",
+    body = {"source": {"kind": "card", "chatId": "samplecat", "localId": 8}, "expectedNickname": "示例服务号",
             "verifyText": "我是示例用户", "mode": mode}
     if mode == "execute":
         body.update(confirmation="USER_COMMAND", userCommandSeq=SEQ1)
@@ -101,12 +101,12 @@ def friend_body(mode="execute", **over):
 
 
 def invite_body(mode="execute", **over):
-    body = {"groupId": JINGHUA, "expectedGroupName": "示例学习群",
-            "members": [{"username": "merrycat", "expectedName": "王六"},
+    body = {"groupId": STUDY_GROUP, "expectedGroupName": "示例学习群",
+            "members": [{"username": "samplecat", "expectedName": "王六"},
                         {"username": BOT, "expectedName": "示例服务号"}], "mode": mode}
     if mode == "execute":
         body.update(confirmation="USER_COMMAND", userCommandSeq=SEQ1,
-                    watchAck={"ignoresMembers": ["merrycat", BOT]})
+                    watchAck={"ignoresMembers": ["samplecat", BOT]})
     body.update(over)
     return body
 
@@ -143,9 +143,9 @@ class ServiceCase(unittest.TestCase):
 
     def limits(self, **over):
         data = {"friendAddEnabled": True, "friendAddAllowedNicknames": ["示例服务号"],
-                "friendAddAllowedSources": ["merrycat:8"],
-                "groupInviteEnabled": True, "groupInviteAllowedGroups": [JINGHUA],
-                "groupInviteAllowedMembers": ["merrycat", BOT]}
+                "friendAddAllowedSources": ["samplecat:8"],
+                "groupInviteEnabled": True, "groupInviteAllowedGroups": [STUDY_GROUP],
+                "groupInviteAllowedMembers": ["samplecat", BOT]}
         data.update(over)
         path = self.home / "state" / "social-limits.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -276,7 +276,7 @@ class TestValidation(ServiceCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ops").fetchone()[0], 0)
 
     def test_no_mode_is_only_a_dry_run(self):
-        self.worker.script["social_plan"] = {"toAdd": ["merrycat", BOT]}
+        self.worker.script["social_plan"] = {"toAdd": ["samplecat", BOT]}
         body = invite_body(mode="plan")
         del body["mode"]
         status, payload, _ = self.svc.handle_post(social.INVITE_PATH, body, "")
@@ -303,7 +303,7 @@ class TestValidation(ServiceCase):
             members=[{"username": "gh_abc", "expectedName": "x"}]), KEY)
         self.assertEqual(status, 400)
         status, _, _ = self.svc.handle_post(social.INVITE_PATH, invite_body(
-            members=[{"username": "merrycat", "expectedName": "卜 健"}]), KEY)
+            members=[{"username": "samplecat", "expectedName": "王 六"}]), KEY)
         self.assertEqual(status, 400)
 
     def test_preflight_and_execute_need_a_key(self):
@@ -332,7 +332,7 @@ class TestPlan(ServiceCase):
         self.assertNotIn("我是示例用户", lines[-1])
 
     def test_invite_plan_reports_watch_gate(self):
-        self.worker.script["social_plan"] = {"toAdd": ["merrycat", BOT]}
+        self.worker.script["social_plan"] = {"toAdd": ["samplecat", BOT]}
         status, payload, _ = self.post_invite(mode="plan")
         self.assertEqual(status, 200)
         self.assertTrue(payload["watchGate"]["ackRequired"])
@@ -345,11 +345,11 @@ class TestGates(ServiceCase):
     def test_allow_lists(self):
         self.limits(friendAddAllowedNicknames=["别人"])
         self.assertEqual(self.post_friend()[0], 403)
-        self.limits(friendAddAllowedSources=["merrycat:9"])
+        self.limits(friendAddAllowedSources=["samplecat:9"])
         self.assertEqual(self.post_friend()[0], 403)
         self.limits(friendVerifyTexts=["别的"])
         self.assertEqual(self.post_friend()[0], 403)
-        self.limits(groupInviteAllowedMembers=["merrycat"])
+        self.limits(groupInviteAllowedMembers=["samplecat"])
         status, payload, _ = self.post_invite()
         self.assertEqual(status, 403)
         self.assertEqual(self.worker.calls, [])
@@ -361,7 +361,7 @@ class TestGates(ServiceCase):
         status, payload, _ = self.post_invite(watchAck=None)
         self.assertEqual(status, 403)
         self.assertEqual(payload["blockedBy"], "watchAck")
-        status, payload, _ = self.post_invite(watchAck={"ignoresMembers": ["merrycat"]})
+        status, payload, _ = self.post_invite(watchAck={"ignoresMembers": ["samplecat"]})
         self.assertEqual(status, 403)
         status, payload, _ = self.post_invite()
         self.assertEqual(status, 200, payload)
@@ -425,7 +425,7 @@ class TestExecute(ServiceCase):
     def test_key_conflict(self):
         self.worker.script["social_execute"] = {"status": "requested", "dispatchAttempted": True}
         self.post_friend()
-        status, payload, _ = self.post_friend(verifyText="我是示例用户", source={"kind": "card", "chatId": "merrycat",
+        status, payload, _ = self.post_friend(verifyText="我是示例用户", source={"kind": "card", "chatId": "samplecat",
                                                                                "localId": 9})
         self.assertEqual((status, payload["status"]), (409, "key_conflict"))
 
@@ -528,7 +528,7 @@ class TestObjects(ServiceCase):
     def test_stale_in_progress_turns_indeterminate_and_still_blocks(self):
         with self.svc.store.tx(immediate=True) as db:
             db.execute("INSERT INTO targets(target,kind,key,status,updated_ts) VALUES(?,?,?,?,?)",
-                       ("card:merrycat:8", "friendAdd", "crashed-key-000000000", "in_progress", T0 - 400))
+                       ("card:samplecat:8", "friendAdd", "crashed-key-000000000", "in_progress", T0 - 400))
         status, payload, _ = self.post_friend()
         self.assertEqual((status, payload["targetStatus"]), (409, "indeterminate"))
 
@@ -557,13 +557,13 @@ class TestObjects(ServiceCase):
 
         def slow(op, payload):
             started.set()
-            release.wait(5)
+            release.wait(300)
             return {"status": "preflight_ok"}
         self.worker.script["social_preflight"] = slow
         out = {}
         t = threading.Thread(target=lambda: out.setdefault("a", self.post_friend(mode="preflight", key=KEY)))
         t.start()
-        started.wait(5)
+        self.assertTrue(started.wait(300))
         self.clock.advance(120)
         status, payload, _ = self.post_invite(mode="preflight", key="gi-preflight-" + "e" * 24)
         release.set()
@@ -579,9 +579,9 @@ class TestRateLimits(ServiceCase):
         self.assertEqual(self.post_friend()[0], 202)
         self.clock.advance(30)
         self.limits(friendAddDailyLimit=1, friendAddAllowedNicknames=["示例服务号", "别人"],
-                    friendAddAllowedSources=["merrycat:8", "merrycat:9"])
+                    friendAddAllowedSources=["samplecat:8", "samplecat:9"])
         status, payload, headers = self.svc.handle_post(social.FRIEND_PATH, friend_body(
-            expectedNickname="别人", source={"kind": "card", "chatId": "merrycat", "localId": 9},
+            expectedNickname="别人", source={"kind": "card", "chatId": "samplecat", "localId": 9},
             userCommandSeq=SEQ2), KEY2)
         self.assertEqual(status, 429)
         self.assertIn("Retry-After", headers)
@@ -690,8 +690,8 @@ class TestAdminWiring(unittest.TestCase):
                 admin.submit_jobs({"jobs": [{"kind": kind, "payload": {}}]}) if hasattr(admin, "submit_jobs") \
                     else admin._prepare_job({"kind": kind, "payload": {}}, None, None)
         # admin.gate accepts the plain targets agentx_social passes (ID_RE)
-        self.assertIsNone(admin.gate("friendAdd", "merrycat", KEY, {}))
-        self.assertIsNone(admin.gate("groupInvite", JINGHUA, KEY2, {}))
+        self.assertIsNone(admin.gate("friendAdd", "samplecat", KEY, {}))
+        self.assertIsNone(admin.gate("groupInvite", STUDY_GROUP, KEY2, {}))
 
     def test_gateway_branches_before_group_create(self):
         try:
@@ -720,8 +720,8 @@ class TestAdminWiring(unittest.TestCase):
 # ======================================================================= worker side: pure logic
 class TestCommandMatch(unittest.TestCase):
     FRIEND = {"expectedNickname": "示例服务号"}
-    INVITE = {"groupId": JINGHUA, "expectedGroupName": "示例学习群",
-              "members": [{"username": "merrycat", "expectedName": "王六"},
+    INVITE = {"groupId": STUDY_GROUP, "expectedGroupName": "示例学习群",
+              "members": [{"username": "samplecat", "expectedName": "王六"},
                           {"username": BOT, "expectedName": "示例服务号"}]}
 
     def test_friend_exact_only(self):
@@ -734,7 +734,7 @@ class TestCommandMatch(unittest.TestCase):
     def test_invite_exact_member_set(self):
         ok = sui.match_command("groupInvite", self.INVITE, "/拉群 示例学习群 示例服务号 王六")
         self.assertTrue(ok["ok"])
-        self.assertTrue(sui.match_command("groupInvite", self.INVITE, f"/拉群 {JINGHUA} 王六 示例服务号")["ok"])
+        self.assertTrue(sui.match_command("groupInvite", self.INVITE, f"/拉群 {STUDY_GROUP} 王六 示例服务号")["ok"])
         for text in ("/拉群 示例学习群 王六", "/拉群 示例学习群 王六 示例服务号 孙七", "/拉群 示例 王六 示例服务号",
                      "/拉群 示例学习群 卜 示例服务号", "/拉群 示例学习群 王六 王六 示例服务号"):
             self.assertFalse(sui.match_command("groupInvite", self.INVITE, text)["ok"], text)
@@ -775,17 +775,17 @@ class FakeDB:
 
 def invite_db(extra=()):
     contacts = [
-        {"username": JINGHUA, "local_type": 2, "nick": "示例学习群"},
-        {"username": "merrycat", "remark": "王六", "nick": "孙七"},
+        {"username": STUDY_GROUP, "local_type": 2, "nick": "示例学习群"},
+        {"username": "samplecat", "remark": "王六", "nick": "孙七"},
         {"username": BOT, "nick": "示例服务号"},
-        {"username": "wxid_member1", "local_type": 3, "nick": "Miss Wu"},
+        {"username": "wxid_member1", "local_type": 3, "nick": "Miss Sample"},
     ] + list(extra)
-    return FakeDB(contacts, rooms={JINGHUA: ["wxid_member1"]})
+    return FakeDB(contacts, rooms={STUDY_GROUP: ["wxid_member1"]})
 
 
 class TestPlanInvite(unittest.TestCase):
-    REQ = {"groupId": JINGHUA, "expectedGroupName": "示例学习群",
-           "members": [{"username": "merrycat", "expectedName": "王六"},
+    REQ = {"groupId": STUDY_GROUP, "expectedGroupName": "示例学习群",
+           "members": [{"username": "samplecat", "expectedName": "王六"},
                        {"username": BOT, "expectedName": "示例服务号"}]}
 
     def plan(self, db, req=None, limits=None):
@@ -797,11 +797,11 @@ class TestPlanInvite(unittest.TestCase):
     def test_clean_plan(self):
         plan = self.plan(invite_db())
         self.assertNotIn("refused", plan, plan)
-        self.assertEqual(plan["toAdd"], ["merrycat", BOT])
+        self.assertEqual(plan["toAdd"], ["samplecat", BOT])
         self.assertEqual(plan["members"][0]["displayName"], "王六")
 
     def test_display_name_is_remark_first_and_must_equal(self):
-        req = dict(self.REQ, members=[{"username": "merrycat", "expectedName": "孙七"}])
+        req = dict(self.REQ, members=[{"username": "samplecat", "expectedName": "孙七"}])
         plan = self.plan(invite_db(), req)
         self.assertIn("display name", plan["refused"])
 
@@ -834,9 +834,9 @@ class TestPlanInvite(unittest.TestCase):
         self.assertIn("exceed", plan["refused"])
 
     def test_already_members(self):
-        db = FakeDB([{"username": JINGHUA, "local_type": 2, "nick": "示例学习群"},
-                     {"username": "merrycat", "remark": "王六", "nick": "孙七"},
-                     {"username": BOT, "nick": "示例服务号"}], rooms={JINGHUA: ["merrycat", BOT]})
+        db = FakeDB([{"username": STUDY_GROUP, "local_type": 2, "nick": "示例学习群"},
+                     {"username": "samplecat", "remark": "王六", "nick": "孙七"},
+                     {"username": BOT, "nick": "示例服务号"}], rooms={STUDY_GROUP: ["samplecat", BOT]})
         plan = self.plan(db)
         self.assertTrue(plan.get("alreadyDone"))
         self.assertEqual(plan["toAdd"], [])
@@ -859,11 +859,11 @@ class TestReadbacks(unittest.TestCase):
         sample = ('90000000001@chatroom:\n<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template type='
                   '"tmpl_type_profile"><plain><![CDATA[]]></plain><template><![CDATA[You invited $names$ to the group '
                   'chat]]></template><link_list><link name="names" type="link_profile"><memberlist><member><username>'
-                  '<![CDATA[merrycat]]></username><nickname><![CDATA[孙七]]></nickname></member><member><username>'
+                  '<![CDATA[samplecat]]></username><nickname><![CDATA[孙七]]></nickname></member><member><username>'
                   '<![CDATA[wxid_botbotbot1234]]></username></member></memberlist></link></link_list>'
                   '</content_template></sysmsgtemplate></sysmsg>')
         parsed = sui.parse_invite_sysmsg(sample)
-        self.assertEqual(parsed["names"], ["merrycat", BOT])
+        self.assertEqual(parsed["names"], ["samplecat", BOT])
         self.assertTrue(parsed["byMe"])
         zh = sample.replace("You invited $names$ to the group chat", "你邀请$names$加入了群聊")
         self.assertTrue(sui.parse_invite_sysmsg(zh)["byMe"])
@@ -872,16 +872,16 @@ class TestReadbacks(unittest.TestCase):
         self.assertIsNone(sui.parse_invite_sysmsg(sample.replace("invited", "changed the name")))
 
     def test_invite_readback_needs_members_and_no_new_group(self):
-        db = FakeDB([{"username": JINGHUA, "local_type": 2, "nick": "示例学习群"},
-                     {"username": "merrycat", "remark": "王六"}, {"username": BOT, "nick": "示例服务号"}],
-                    rooms={JINGHUA: ["merrycat", BOT]})
+        db = FakeDB([{"username": STUDY_GROUP, "local_type": 2, "nick": "示例学习群"},
+                     {"username": "samplecat", "remark": "王六"}, {"username": BOT, "nick": "示例服务号"}],
+                    rooms={STUDY_GROUP: ["samplecat", BOT]})
         reads = types.SimpleNamespace(self_username=lambda db: OWNER, Shards=None)
-        snap = {"groupId": JINGHUA, "rooms": [JINGHUA], "members": [], "toAdd": ["merrycat", BOT], "baselineSeq": 0}
+        snap = {"groupId": STUDY_GROUP, "rooms": [STUDY_GROUP], "members": [], "toAdd": ["samplecat", BOT], "baselineSeq": 0}
         with mock.patch.object(sui, "_reads", lambda: reads):
             out = sui.invite_readback(db, snap)
             self.assertTrue(out["verified"], out)
             self.assertFalse(sui.invite_readback(db, dict(snap, rooms=[]))["verified"])  # a "new" group appeared
-            self.assertFalse(sui.invite_readback(db, dict(snap, toAdd=["merrycat", "wxid_nobody"]))["verified"])
+            self.assertFalse(sui.invite_readback(db, dict(snap, toAdd=["samplecat", "wxid_nobody"]))["verified"])
 
 
 # ======================================================================= worker side: fake UI controls
@@ -1529,10 +1529,10 @@ class TestProbeGates(UiCase):
         with mock.patch.object(sui, "_bw", lambda: bw), mock.patch.object(agentx_ui, "_PreflightReport",
                                                                           lambda op: None), \
                 mock.patch.dict(sys.modules, {"uiautomation": types.SimpleNamespace()}):
-            self.assertEqual(sui.probe(None, {"what": "invite_picker", "groupId": JINGHUA})["stage"], "writes_paused")
+            self.assertEqual(sui.probe(None, {"what": "invite_picker", "groupId": STUDY_GROUP})["stage"], "writes_paused")
             bw._writes_block_reason = lambda k, t: None
             (home / "state" / "SOCIAL_UNSAFE").write_text("{}")
-            self.assertEqual(sui.probe(None, {"what": "invite_picker", "groupId": JINGHUA})["stage"], "social_unsafe")
+            self.assertEqual(sui.probe(None, {"what": "invite_picker", "groupId": STUDY_GROUP})["stage"], "social_unsafe")
         self.assertEqual(sui.CLICKS, [])
 
 
@@ -1572,7 +1572,7 @@ class TestInviteClaimAfterUnknownPopup(ServiceCase):
     def test_indeterminate_keeps_the_claims_and_blocks_a_second_key(self):
         self.limits(groupInviteMinIntervalSeconds=0)
         result = {"mode": "execute", "dispatchAttempted": True, "verified": False, "popup": "unknown",
-                  "snapshot": {"groupId": JINGHUA, "toAdd": ["merrycat", BOT]}}
+                  "snapshot": {"groupId": STUDY_GROUP, "toAdd": ["samplecat", BOT]}}
         result.update(sui.invite_submitted_status("unknown", {"changed": False, "verified": False}))
         self.worker.script["social_execute"] = result
         status, payload, _ = self.post_invite()
@@ -1584,8 +1584,8 @@ class TestInviteClaimAfterUnknownPopup(ServiceCase):
         self.assertTrue(all(r["status"] == "indeterminate" for r in rows), [dict(r) for r in rows])
         self.clock.advance(700)
         status, payload, _ = self.post_invite(key="gi-execute-" + "e" * 24, userCommandSeq=SEQ2,
-                                              members=[{"username": "merrycat", "expectedName": "王六"}],
-                                              watchAck={"ignoresMembers": ["merrycat"]})
+                                              members=[{"username": "samplecat", "expectedName": "王六"}],
+                                              watchAck={"ignoresMembers": ["samplecat"]})
         self.assertEqual((status, payload["status"]), (409, "targetBusy"))
         self.assertEqual(payload["targetStatus"], "indeterminate")
         self.assertEqual(self.worker.ops().count("social_execute"), 1)
@@ -1743,29 +1743,29 @@ class TestPickerBaselineWorker(UiCase):
         cb = Ctl("CheckBoxControl", "分享聊天记录", cls="mmui::XCheckBox", aid="share_history_cb", toggle=False)
         picker = make_picker(extra=[cb])[0]
         share = sui.share_history_state(picker)
-        out = sui.write_picker_baseline(home, picker, share, JINGHUA)
+        out = sui.write_picker_baseline(home, picker, share, STUDY_GROUP)
         self.assertTrue(out["written"], out)
         data = json.loads((home / "state" / "social-picker-baseline.json").read_text(encoding="utf-8"))
         self.assertEqual((data["weixinBuild"], data["reachedPicker"], data["toggleCount"]), ("4.2.0.13", True, 1))
         self.assertEqual(data["probeGroup"], "…room")
-        self.assertNotIn(JINGHUA, json.dumps(data, ensure_ascii=False))
+        self.assertNotIn(STUDY_GROUP, json.dumps(data, ensure_ascii=False))
         view = social.read_picker_baseline(home / "state")
         self.assertTrue(view["ok"], view)
         self.assertTrue(sui.share_history_state(picker, {"toggles": view["toggles"]})["ok"])
         # second probe keeps the previous file as .prev
-        sui.write_picker_baseline(home, picker, share, JINGHUA)
+        sui.write_picker_baseline(home, picker, share, STUDY_GROUP)
         self.assertTrue((home / "state" / "social-picker-baseline.json.prev").exists())
 
     def test_probe_does_not_write_without_build_or_on_the_wrong_window(self):
         picker = make_picker()[0]
         share = sui.share_history_state(picker)
         home = self.home(build=None)
-        self.assertFalse(sui.write_picker_baseline(home, picker, share, JINGHUA)["written"])
+        self.assertFalse(sui.write_picker_baseline(home, picker, share, STUDY_GROUP)["written"])
         home = self.home()
         create = Ctl("WindowControl", sui.CREATE_GROUP_PICKER_NAME, cls=sui.GROUP_PICKER_CLASS)
-        self.assertFalse(sui.write_picker_baseline(home, create, share, JINGHUA)["written"])
+        self.assertFalse(sui.write_picker_baseline(home, create, share, STUDY_GROUP)["written"])
         other = Ctl("WindowControl", "x", cls="mmui::Other")
-        self.assertFalse(sui.write_picker_baseline(home, other, share, JINGHUA)["written"])
+        self.assertFalse(sui.write_picker_baseline(home, other, share, STUDY_GROUP)["written"])
         self.assertFalse((home / "state" / "social-picker-baseline.json").exists())
 
 

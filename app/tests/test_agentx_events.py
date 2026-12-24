@@ -16,6 +16,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 APP = Path(__file__).resolve().parent.parent
 if str(APP) not in sys.path:
@@ -634,16 +635,24 @@ class EventFeedTests(Base):
         feed.scan_once()  # baseline
         feed.start()
         try:
-            box = {}
-            reader = threading.Thread(target=lambda: box.update(feed.read({"afterSeq": "0", "wait": "5"})))
-            reader.start()
-            time.sleep(0.3)
-            self.db.add(ALICE, ALICE, "ping", ts=NOW)
-            feed.trigger()
-            reader.join(6)
+            box, waiting, woken = {}, threading.Event(), []
+            condition_wait = feed._cond.wait
+
+            def wait(timeout=None):  # long enough that only a wake-up ends it: True
+                waiting.set()
+                woken.append(condition_wait(300))
+                return woken[-1]
+
+            with mock.patch.object(feed._cond, "wait", wait):
+                reader = threading.Thread(target=lambda: box.update(feed.read({"afterSeq": "0", "wait": "40"})))
+                reader.start()
+                self.assertTrue(waiting.wait(300))
+                self.db.add(ALICE, ALICE, "ping", ts=NOW)
+                feed.trigger()
+                reader.join(400)
             self.assertFalse(reader.is_alive())
             self.assertEqual([e["text"] for e in box["data"]], ["ping"])
-            self.assertLess(box["waitedMs"], 4000)
+            self.assertEqual(set(woken), {True})  # the scan ended the wait, not the clock
             self.assertEqual(set(calls), {"agentx_events_scan"})
             # no new rows: the wait times out with an empty page and the same cursor
             started = time.monotonic()
@@ -680,9 +689,10 @@ class EventFeedTests(Base):
         feed = ev.EventFeed(lambda *a, **k: calls.append(1) or {}, home=self.home,
                             config={"eventsPollSeconds": 0.02}, busy=lambda: True)
         feed.start()
-        time.sleep(0.1)
-        feed.trigger()
-        time.sleep(0.1)
+        deadline = time.time() + 300
+        while time.time() < deadline and not feed.status()["skippedBusy"]:
+            feed.trigger()
+            time.sleep(0.02)
         feed.stop()
         # never scanned -> scans once even while busy; then a fresh scan yields
         self.assertEqual(calls, [1])

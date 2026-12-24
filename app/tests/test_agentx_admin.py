@@ -19,11 +19,13 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
+from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -211,10 +213,11 @@ class TimeTests(unittest.TestCase):
 
 
 class KillSwitchTests(Base):
-    def test_pause_blocks_every_write_within_one_second(self):
+    def test_pause_blocks_the_very_next_write(self):
+        # a write just before the pause: a cached "not paused" would show below
+        self.assertIsNone(self.remark_write("key-before-pause-01"))
         status, payload, _ = self.svc.handle("POST", "/v1/admin/writes", {},
                                              {"paused": True, "reason": "/暂停写"}, "full")
-        paused_at = time.perf_counter()
         self.assertEqual(status, 200)
         self.assertTrue(payload["paused"])
         flag = json.loads((self.home / "state" / "WRITES_PAUSED").read_text(encoding="utf-8"))
@@ -230,13 +233,13 @@ class KillSwitchTests(Base):
             blocked = self.svc.gate_http(path, body, f"key-paused-0000{index}", "full")
             self.assertEqual(blocked[0], 423, path)
             self.assertEqual(blocked[1]["blockedBy"], "writesPaused")
-        self.assertLess(time.perf_counter() - paused_at, 1.0)
         # Alerts/receipts to the owner's filehelper still go out.
         self.assertIsNone(self.svc.gate_http("/v1/messages/text",
                                              {"receiver": "filehelper", "text": "✅"},
                                              "key-filehelper-001", "full"))
         self.svc.handle("POST", "/v1/admin/writes", {}, {"paused": False}, "full")
         self.assertFalse((self.home / "state" / "WRITES_PAUSED").exists())
+        self.clock.advance(8)  # contact writes stay 8 s apart
         self.assertIsNone(self.remark_write("key-after-resume-01"))
 
     def test_only_full_key_can_toggle(self):
@@ -853,7 +856,7 @@ class HealthAndRouteTests(Base):
         self.svc.start()
         self.assertEqual(len(self.svc._threads), 2)
         self.svc.handle("POST", "/v1/jobs", {}, {"kind": "send", "receiver": "filehelper", "text": "t"}, "full")
-        deadline = time.time() + 5
+        deadline = time.time() + 300
         while time.time() < deadline and not self.app.sent:
             time.sleep(0.05)
         self.assertEqual(self.app.sent[0][0], "filehelper")
@@ -967,12 +970,18 @@ class BridgeOpTests(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_db_probe_fresh_copy(self):
+        before = time.time()
         result = ad.db_probe(self.db, {"ownerWxid": OWNER})
+        after = time.time()
         self.assertTrue(result["ownAccountMatch"])
         self.assertEqual(result["dbLagSeconds"], 0.0)
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["writeShard"], "message/message_0.db")
-        self.assertAlmostEqual(result["newestMessageAgeSeconds"], 30, delta=5)
+        newest = self.now - 30
+        self.assertEqual(result["newestMessageTime"], newest)
+        # its age when the probe ran, rounded to 0.1 s
+        self.assertGreaterEqual(result["newestMessageAgeSeconds"], round(before - newest, 1))
+        self.assertLessEqual(result["newestMessageAgeSeconds"], round(after - newest, 1))
         self.assertEqual(len(result["files"]), 4)
 
     def test_db_probe_stale_copy_and_unkeyed(self):
@@ -1011,12 +1020,15 @@ class BridgeOpTests(unittest.TestCase):
         group = ad.send_readback(self.db, {"chatId": "123@chatroom", "textSha256": sha("周四我讲"),
                                            "sinceTime": self.now - 100})
         self.assertEqual(group["seq"], 8000)
-        started = time.perf_counter()
-        missing = ad.send_readback(self.db, {"chatId": "wxid_a", "textSha256": sha("nope"),
-                                             "afterSeq": 1, "timeoutSec": 1})
+        clock, sleeps = Clock(), []
+        stepped = types.SimpleNamespace(time=time.time, monotonic=clock, perf_counter=clock,
+                                        sleep=lambda s: (sleeps.append(s), clock.advance(s)))
+        with mock.patch.object(ad, "time", stepped):
+            missing = ad.send_readback(self.db, {"chatId": "wxid_a", "textSha256": sha("nope"),
+                                                 "afterSeq": 1, "timeoutSec": 1})
         self.assertFalse(missing["found"])
-        self.assertGreaterEqual(missing["polls"], 2)
-        self.assertLess(time.perf_counter() - started, 3)
+        self.assertEqual(missing["polls"], 3)  # at 0, 0.5 and 1 s, then it gives up
+        self.assertEqual(sleeps, [0.5, 0.5])
         with self.assertRaises(ValueError):
             ad.send_readback(self.db, {"chatId": "wxid_a", "textSha256": "abc"})
 
@@ -1109,7 +1121,7 @@ class GatewayWiringTests(unittest.TestCase):
         for name, value in (headers or {}).items():
             request.add_header(name, value)
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=300) as response:
                 return response.status, json.loads(response.read()), dict(response.headers)
         except urllib.error.HTTPError as exc:
             payload = json.loads(exc.read() or b"{}")
@@ -1120,7 +1132,10 @@ class GatewayWiringTests(unittest.TestCase):
     def test_pause_then_writes_423_over_http(self):
         status, _, _ = self.call("POST", "/v1/admin/writes", {"paused": True, "reason": "test"}, key=self.READ)
         self.assertEqual(status, 403)
-        started = time.perf_counter()
+        # not paused yet: the write gets as far as the writer, which is off here
+        status, payload, _ = self.call("POST", "/v1/contacts/remark", {"username": "wxid_a", "remark": "x"},
+                                       headers={"Idempotency-Key": "http-remark-key-0000"})
+        self.assertEqual(status, 503)
         status, payload, _ = self.call("POST", "/v1/admin/writes", {"paused": True, "reason": "test"})
         self.assertEqual(status, 200)
         status, payload, _ = self.call("POST", "/v1/contacts/remark", {"username": "wxid_a", "remark": "x"},
@@ -1130,7 +1145,6 @@ class GatewayWiringTests(unittest.TestCase):
                                                                 "textSha256": sha("hi")},
                                  headers={"Idempotency-Key": "http-send-key-00001"})
         self.assertEqual(status, 423)
-        self.assertLess(time.perf_counter() - started, 1.0)
         # filehelper passes the switch; the legacy writer itself is disabled here -> 503.
         status, payload, _ = self.call("POST", "/v1/messages/text", {"receiver": "filehelper", "text": "hi",
                                                                       "textSha256": sha("hi")},

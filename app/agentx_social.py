@@ -109,7 +109,7 @@ DEFAULT_LIMITS = {
     "friendAddEnabled": False,
     "groupInviteEnabled": False,
     "friendAddAllowedNicknames": [],
-    "friendAddAllowedSources": [],          # "chatId:localId", e.g. "merrycat:8"
+    "friendAddAllowedSources": [],          # "chatId:localId", e.g. "wxid_a:8"
     "groupInviteAllowedGroups": [],
     "groupInviteAllowedMembers": [],
     "friendVerifyTexts": ["我是示例用户"],

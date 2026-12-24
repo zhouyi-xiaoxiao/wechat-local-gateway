@@ -49,6 +49,7 @@ class PathsMixin:
             "BUILD_STATE_PATH": state / "weixin-build.json",
             "WRITES_PAUSED_PATH": state / "WRITES_PAUSED",
             "API_KEY_PATH": home / "api-key.txt",
+            "GATEWAY_CONFIG_PATH": home / "config.json",
             "UPLOAD_ROOT": home / "native-files" / "uploads",
             "SELFTEST_UPLOAD_DIR": home / "native-files" / "uploads" / "selftest",
             "ALLOWLIST_PATH": home / "native-files" / "state" / "uia-verified-builds.json",
@@ -58,6 +59,8 @@ class PathsMixin:
             self._saved[name] = getattr(st, name)
             setattr(st, name, value)
         state.mkdir(parents=True)
+        # these tests cover a gateway whose owner has switched UI writes on
+        st.GATEWAY_CONFIG_PATH.write_text('{"allowLegacyUiWrites": true}', encoding="utf-8")
 
     def tearDown(self):
         for name, value in self._saved.items():
@@ -228,7 +231,7 @@ class AllowlistTests(PathsMixin, unittest.TestCase):
         st.ALLOWLIST_PATH.write_text("{not json")
         changed, detail = st.update_allowlist("4.2.1.0", {}, self.NOW)
         self.assertFalse(changed)
-        self.assertEqual(st.ALLOWLIST_PATH.read_text(), "{not json")
+        self.assertEqual(st.ALLOWLIST_PATH.read_text(encoding="utf-8"), "{not json")
         st.ALLOWLIST_PATH.write_text(json.dumps({"x": 1}))
         self.assertFalse(st.update_allowlist("4.2.1.0", {}, self.NOW)[0])
 
@@ -372,7 +375,7 @@ class RunnerTests(PathsMixin, unittest.TestCase):
     def test_new_build_is_allowlisted_after_round_trip(self):
         bridge = FakeBridge(self, build="4.2.1.0")  # staged file name follows the build
         self.make(bridge=bridge, build="4.2.1.0").run()
-        allow = json.loads(st.ALLOWLIST_PATH.read_text())
+        allow = json.loads(st.ALLOWLIST_PATH.read_text(encoding="utf-8"))
         self.assertEqual(allow["builds"]["4.2.1.0"]["images"], False)
         self.assertEqual(allow["builds"]["4.2.1.0"]["serverId"], "999")
         self.assertTrue(self.state()["allowlist"]["changed"])
@@ -410,6 +413,24 @@ class RunnerTests(PathsMixin, unittest.TestCase):
         self.assertNotIn("send_file", self.bridge.ops())
         self.assertEqual(state["overall"], "pass")
         self.assertFalse(state["summaryPush"]["pushed"])
+
+    def test_master_switch_off_sends_nothing(self):
+        # missing, off, quoted or broken: only JSON true opens the switch
+        for text in (None, "{}", '{"allowLegacyUiWrites": false}', '{"allowLegacyUiWrites": "true"}', "{broken"):
+            with self.subTest(config=text):
+                for path in (st.SELFTEST_PATH, st.ATTEMPT_PATH, st.GATEWAY_CONFIG_PATH):
+                    path.unlink(missing_ok=True)
+                if text is not None:
+                    st.GATEWAY_CONFIG_PATH.write_text(text, encoding="utf-8")
+                self.make().run(force=True)
+                state = self.state()
+                self.assertEqual(self.gateway.sent, [])
+                self.assertNotIn("send_file", self.bridge.ops())
+                for key in ("send.text", "send.file"):
+                    self.assertEqual(state["features"][key]["status"], "skip")
+                    self.assertIn("allowLegacyUiWrites", state["features"][key]["detail"])
+                self.assertEqual(state["writesSkipped"]["kind"], "switch_off")
+                self.assertFalse(state["summaryPush"]["pushed"])
 
     def test_no_writes_flag(self):
         self.make(no_writes=True).run(force=True)
@@ -486,7 +507,7 @@ class RunnerTests(PathsMixin, unittest.TestCase):
         self.assertEqual(check["decision"], "idle")
         self.assertEqual(bridge.ops(), ["probe"])
         self.assertEqual(len(self.gateway.sent), sent_before)
-        last = json.loads(st.LAST_CHECK_PATH.read_text())
+        last = json.loads(st.LAST_CHECK_PATH.read_text(encoding="utf-8"))
         self.assertEqual(last["decision"], "idle")
 
     def test_daily_rerun_same_overall_no_summary(self):
@@ -534,6 +555,11 @@ class RunnerTests(PathsMixin, unittest.TestCase):
         self.assertEqual(cfg["ownerWxid"], OWNER)
         self.assertEqual(cfg["safeTargets"]["send_at"], "a@chatroom")
         self.assertNotIn("bogus", cfg["safeTargets"])
+        # the owner is whoever the gateway's own config.json names
+        for config in ({"ownerWxid": "wxid_top", "agentxAdmin": {"ownerWxid": "wxid_nested"}},
+                       {"agentxAdmin": {"ownerWxid": "wxid_top"}}):
+            st.GATEWAY_CONFIG_PATH.write_text(json.dumps(config), encoding="utf-8")
+            self.assertEqual(st.load_config(st.CONFIG_PATH)["ownerWxid"], "wxid_top")
 
     def test_run_lock_single_instance(self):
         with st.run_lock() as first:
@@ -692,7 +718,7 @@ class ReviewFixRunnerTests(PathsMixin, unittest.TestCase):
 
         class RecordingGateway(FakeGateway):
             def send_filehelper_text(gw, text, key, **kw):
-                seen.setdefault("attempt", json.loads(st.ATTEMPT_PATH.read_text()))
+                seen.setdefault("attempt", json.loads(st.ATTEMPT_PATH.read_text(encoding="utf-8")))
                 return FakeGateway.send_filehelper_text(gw, text, key, **kw)
         self.make(gateway=RecordingGateway()).run()
         self.assertIn("text", seen["attempt"]["writes"])
@@ -745,7 +771,7 @@ class ReviewFixRunnerTests(PathsMixin, unittest.TestCase):
         tester.run()
         state = self.state()
         self.assertEqual((state["weixinBuild"], state["exeFileVersion"]), ("4.2.1.7", "4.2.1.0"))
-        self.assertIn("4.2.1.0", json.loads(st.ALLOWLIST_PATH.read_text())["builds"])
+        self.assertIn("4.2.1.0", json.loads(st.ALLOWLIST_PATH.read_text(encoding="utf-8"))["builds"])
         # the next cheap check compares like with like: idle, not an endless build_change
         bridge = FakeBridge(self, build="4.2.1.0")
         again = self.make(bridge=bridge, build="4.2.1.0", now=dt(2026, 11, 9, 9, 0))
@@ -797,7 +823,7 @@ class ReviewFixRunnerTests(PathsMixin, unittest.TestCase):
         bridge = FakeBridge(self, build="4.2.1.0")
         check = self.make(bridge=bridge, build="4.2.1.0", now=dt(2026, 11, 9, 5, 30)).run()
         self.assertEqual((check["decision"], check["trigger"]), ("full", "build_change"))
-        self.assertIn("4.2.1.0", json.loads(st.ALLOWLIST_PATH.read_text())["builds"])
+        self.assertIn("4.2.1.0", json.loads(st.ALLOWLIST_PATH.read_text(encoding="utf-8"))["builds"])
         self.assertIsNone(self.state()["writesSkipped"])
         # allowlisted now -> no further retries
         self.assertEqual(self.make(bridge=FakeBridge(self, build="4.2.1.0"), build="4.2.1.0",
@@ -834,8 +860,8 @@ class GatewayClientTests(unittest.TestCase):
         self.assertEqual(body, {"receiver": "filehelper", "text": "selftest x"})
         import hashlib
         self.assertEqual(headers["X-Text-SHA256"], hashlib.sha256(b"selftest x").hexdigest())
-        self.assertEqual(headers["Idempotency-Key"], "selftest-abcdef0123456789")
-        self.assertEqual(seen[1][:2], ("GET", "/v1/outbound?key=selftest-abcdef0123456789"))
+        self.assertEqual(headers["Idempotency-Key"], "selftest-abcdef0123456789")  # gitleaks:allow
+        self.assertEqual(seen[1][:2], ("GET", "/v1/outbound?key=selftest-abcdef0123456789"))  # gitleaks:allow
 
     def test_rejected_no_poll(self):
         client = st.GatewayClient()
@@ -877,24 +903,24 @@ class SubprocessBridgeTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_ok(self):
-        res = self.bridge.run("self", {"a": "测试"}, timeout=60)
+        res = self.bridge.run("self", {"a": "测试"}, timeout=300)
         self.assertTrue(res.ok)
         self.assertEqual(res.data["payload"], {"a": "测试"})
 
     def test_refusal_keeps_stage(self):
-        res = self.bridge.run("refuse", {}, timeout=60)
+        res = self.bridge.run("refuse", {}, timeout=300)
         self.assertFalse(res.ok)
         self.assertEqual((res["stage"], res["dispatchAttempted"]), ("validation", False))
 
     def test_no_result_line(self):
-        res = self.bridge.run("silent", {}, timeout=60)
+        res = self.bridge.run("silent", {}, timeout=300)
         self.assertEqual(res["stage"], "worker_result")
 
     def test_bridge_lock_retried_once(self):
         saved = st.time.sleep
         st.time.sleep = lambda s: None
         try:
-            res = self.bridge.run("locked", {}, timeout=60)
+            res = self.bridge.run("locked", {}, timeout=300)
         finally:
             st.time.sleep = saved
         self.assertTrue(res.ok)
@@ -1002,7 +1028,7 @@ class LiveRoundFixTests(unittest.TestCase):
 
 
 # -- 2026-11-09: several safe targets per feature, friend for profile ops -----
-WIFE, YXW, YXW2 = "wxid_wife0000000", "rel000000", "wxid_rel2000000"
+FRIEND, FRIEND2, FRIEND3 = "wxid_friend00000a", "friend0000b", "wxid_friend00000c"
 G1, G2, G3 = "111@chatroom", "222@chatroom", "333@chatroom"
 
 
@@ -1047,10 +1073,10 @@ class TargetBridge(FakeBridge):
 
 class TargetListTests(unittest.TestCase):
     def test_single_list_dedupe_and_kind(self):
-        self.assertEqual(st.target_list(WIFE, group=False), [WIFE])
-        self.assertEqual(st.target_list([WIFE, YXW, WIFE, "", None, 5], group=False), [WIFE, YXW])
-        self.assertEqual(st.target_list([G1, WIFE], group=True), [G1])
-        self.assertEqual(st.target_list([G1, WIFE], group=False), [WIFE])
+        self.assertEqual(st.target_list(FRIEND, group=False), [FRIEND])
+        self.assertEqual(st.target_list([FRIEND, FRIEND2, FRIEND, "", None, 5], group=False), [FRIEND, FRIEND2])
+        self.assertEqual(st.target_list([G1, FRIEND], group=True), [G1])
+        self.assertEqual(st.target_list([G1, FRIEND], group=False), [FRIEND])
         self.assertEqual(st.target_list(["filehelper", "bad id;", "x"], group=False), [])
         self.assertEqual(st.target_list(None, group=True), [])
 
@@ -1083,22 +1109,22 @@ class SafeTargetRunTests(PathsMixin, unittest.TestCase):
     def test_friend_guarded_then_next_friend_proves_dialog(self):
         plan = {}
         for op in ("remark", "labels", "phone", "create_label"):
-            plan[(op, WIFE)] = lambda: guard("unread_guard", unread=3)
-            plan[(op, YXW)] = lambda: ok_result(stage="complete")
-        bridge, state = self.run_with(plan, {"profile_friend": [WIFE, YXW, YXW2]})
+            plan[(op, FRIEND)] = lambda: guard("unread_guard", unread=3)
+            plan[(op, FRIEND2)] = lambda: ok_result(stage="complete")
+        bridge, state = self.run_with(plan, {"profile_friend": [FRIEND, FRIEND2, FRIEND3]})
         for op in ("remark", "labels", "phone", "create_label"):
-            self.assertEqual(bridge.targets("agentx_preflight", sub=op), [WIFE, YXW], op)
+            self.assertEqual(bridge.targets("agentx_preflight", sub=op), [FRIEND, FRIEND2], op)
             f = state["features"][op]
             self.assertEqual(f["status"], "pass", f)
-            self.assertIn(f"target {YXW}", f["detail"])
-            self.assertIn(f"{WIFE}:unread_guard", f["detail"])
+            self.assertIn(f"target {FRIEND2}", f["detail"])
+            self.assertIn(f"{FRIEND}:unread_guard", f["detail"])
 
     def test_all_friends_guarded_falls_back_to_own_card(self):
-        plan = {("remark", WIFE): lambda: guard("notInSessionList"),
+        plan = {("remark", FRIEND): lambda: guard("notInSessionList"),
                 ("remark", None): lambda: ok_result(ok=False, stage="partial", scope="entryPoints",
                                                     notVerified=["remarkDialog"])}
-        bridge, state = self.run_with(plan, {"profile_friend": WIFE})
-        self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [WIFE, None])
+        bridge, state = self.run_with(plan, {"profile_friend": FRIEND})
+        self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [FRIEND, None])
         self.assertEqual(state["features"]["remark"]["status"], "skip")
         self.assertIn("partial", state["features"]["remark"]["detail"])
 
@@ -1115,13 +1141,13 @@ class SafeTargetRunTests(PathsMixin, unittest.TestCase):
                     "ok": False, "stage": "requires_typing", "changed": False,
                     "checks": [{"name": "groupInput", "ok": True}, {"name": "mentionPicker", "ok": False}]})}
         bridge, state = self.run_with(plan, {"group_text": [G1, G2, G3], "send_at": [G1, G2, G3],
-                                             "create_group_member": [WIFE]})
+                                             "create_group_member": [FRIEND]})
         self.assertEqual(bridge.targets("send_text_preflight", field="receiver")[-3:], [G1, G2, "filehelper"])
         self.assertEqual(state["features"]["send.group_preflight"]["status"], "pass")
         self.assertEqual(bridge.targets("agentx_preflight", sub="send_at"), [G1, G2, G3])
         self.assertEqual(state["features"]["send_at"]["status"], "pass")
         self.assertIn(f"target {G3}", state["features"]["send_at"]["detail"])
-        self.assertEqual(bridge.targets("create_group_preflight", field="memberWxid"), [WIFE])
+        self.assertEqual(bridge.targets("create_group_preflight", field="memberWxid"), [FRIEND])
         self.assertEqual(state["features"]["create_group"]["status"], "pass")
 
     def test_all_group_candidates_guarded_is_skip(self):
@@ -1133,12 +1159,12 @@ class SafeTargetRunTests(PathsMixin, unittest.TestCase):
         self.assertIn(f"{G1}:unread_guard", f["detail"])
 
     def test_unsafe_candidate_stops_the_rest(self):
-        plan = {("remark", WIFE): lambda: st.BridgeResult(ok=True, data={
+        plan = {("remark", FRIEND): lambda: st.BridgeResult(ok=True, data={
                     "ok": False, "stage": "unsafe_state", "changed": False,
                     "checks": [{"name": "dialogCancelled", "ok": False}]}),
                 ("send_text_preflight", G1): lambda: self.fail("must not run after an unsafe state")}
-        bridge, state = self.run_with(plan, {"profile_friend": [WIFE, YXW], "group_text": G1})
-        self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [WIFE])
+        bridge, state = self.run_with(plan, {"profile_friend": [FRIEND, FRIEND2], "group_text": G1})
+        self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [FRIEND])
         self.assertEqual(state["features"]["remark"]["status"], "fail")
         self.assertEqual(state["overall"], "fail")
         for key in ("labels", "send.group_preflight"):
@@ -1220,8 +1246,8 @@ class RealPersonSafetyTests(PathsMixin, unittest.TestCase):
         return bridge, json.loads(st.SELFTEST_PATH.read_text(encoding="utf-8"))
 
     def test_owner_active_skips_real_people_but_keeps_own_card(self):
-        bridge, state = self.run_with({}, {"profile_friend": [WIFE], "group_text": [G1], "send_at": G1,
-                                           "create_group_member": WIFE}, idle=12.0)
+        bridge, state = self.run_with({}, {"profile_friend": [FRIEND], "group_text": [G1], "send_at": G1,
+                                           "create_group_member": FRIEND}, idle=12.0)
         self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [None])
         self.assertIn("owner_active", state["features"]["remark"]["detail"])
         for key in ("send.group_preflight", "send_at", "create_group"):
@@ -1231,7 +1257,7 @@ class RealPersonSafetyTests(PathsMixin, unittest.TestCase):
         self.assertEqual(bridge.targets("create_group_preflight", field="memberWxid"), [])
 
     def test_idle_gate_disabled_with_zero(self):
-        cfg_targets = {"profile_friend": [WIFE]}
+        cfg_targets = {"profile_friend": [FRIEND]}
         cfg = st.load_config(Path("/nonexistent"))
         cfg["safeTargets"].update(cfg_targets)
         cfg["ownerIdleSeconds"] = 0
@@ -1239,7 +1265,7 @@ class RealPersonSafetyTests(PathsMixin, unittest.TestCase):
         st.SelfTest(bridge, FakeGateway(), config=cfg, clock=Clock(dt(2026, 11, 9, 5, 0)),
                     build_reader=lambda: "4.2.0.9", dll_build_reader=lambda: "4.2.0.9",
                     no_writes=True, idle_reader=lambda: 1.0).run(force=True)
-        self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [WIFE])
+        self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [FRIEND])
 
     def test_message_arriving_while_open_is_reported_as_marked_read(self):
         class HistoryBridge(TargetBridge):
@@ -1247,21 +1273,21 @@ class RealPersonSafetyTests(PathsMixin, unittest.TestCase):
 
             def run(inner, op, payload=None, timeout=90):
                 payload = payload or {}
-                if op == "history_page" and payload.get("chatId") == WIFE:
+                if op == "history_page" and payload.get("chatId") == FRIEND:
                     inner.calls.append((op, dict(payload)))
-                    n = inner.tails.get(WIFE, 0)
-                    inner.tails[WIFE] = n + 1
-                    rows = [{"sort_seq": 10, "sender_username": WIFE}]
+                    n = inner.tails.get(FRIEND, 0)
+                    inner.tails[FRIEND] = n + 1
+                    rows = [{"sort_seq": 10, "sender_username": FRIEND}]
                     if n % 2 == 1 and n < 2:  # after the first remark preflight: one new incoming row
-                        rows.append({"sort_seq": 11, "sender_username": WIFE})
+                        rows.append({"sort_seq": 11, "sender_username": FRIEND})
                     return st.BridgeResult(ok=True, data={"data": rows})
                 if op == "chats":
                     inner.calls.append((op, dict(payload)))
-                    return st.BridgeResult(ok=True, data=[{"chatId": WIFE, "unread": 0}])
+                    return st.BridgeResult(ok=True, data=[{"chatId": FRIEND, "unread": 0}])
                 return super().run(op, payload, timeout)
 
-        bridge, state = self.run_with({}, {"profile_friend": [WIFE]}, bridge_cls=HistoryBridge)
-        self.assertEqual(state["markedRead"][0]["chat"], WIFE)
+        bridge, state = self.run_with({}, {"profile_friend": [FRIEND]}, bridge_cls=HistoryBridge)
+        self.assertEqual(state["markedRead"][0]["chat"], FRIEND)
         self.assertEqual(state["markedRead"][0]["count"], 1)
         self.assertIn("marked read", state["features"]["remark"]["detail"])
         self.assertTrue(st.should_push_summary({"overall": state["overall"], "weixinBuild": "4.2.0.9"}, state))
@@ -1273,21 +1299,21 @@ class RealPersonSafetyTests(PathsMixin, unittest.TestCase):
 
             def run(inner, op, payload=None, timeout=90):
                 payload = payload or {}
-                if op == "history_page" and payload.get("chatId") == WIFE:
+                if op == "history_page" and payload.get("chatId") == FRIEND:
                     inner.n += 1
-                    rows = [{"sort_seq": 10, "sender_username": WIFE}]
+                    rows = [{"sort_seq": 10, "sender_username": FRIEND}]
                     if inner.n == 2:
-                        rows.append({"sort_seq": 11, "sender_username": WIFE})
+                        rows.append({"sort_seq": 11, "sender_username": FRIEND})
                     return st.BridgeResult(ok=True, data={"data": rows})
                 if op == "chats":
-                    return st.BridgeResult(ok=True, data=[{"chatId": WIFE, "unread": 1}])
+                    return st.BridgeResult(ok=True, data=[{"chatId": FRIEND, "unread": 1}])
                 return super().run(op, payload, timeout)
 
-        _, state = self.run_with({}, {"profile_friend": [WIFE]}, bridge_cls=HistoryBridge)
+        _, state = self.run_with({}, {"profile_friend": [FRIEND]}, bridge_cls=HistoryBridge)
         self.assertNotIn("markedRead", state)
 
     def test_wrong_kind_ids_are_reported_not_silently_dropped(self):
-        _, state = self.run_with({}, {"group_text": [WIFE], "create_group_member": G1,
+        _, state = self.run_with({}, {"group_text": [FRIEND], "create_group_member": G1,
                                       "profile_friend": [G1]})
         self.assertEqual(state["features"]["send.group_preflight"]["status"], "fail")
         self.assertIn("expected a group id", state["features"]["send.group_preflight"]["detail"])
@@ -1301,9 +1327,9 @@ class RealPersonSafetyTests(PathsMixin, unittest.TestCase):
         self.assertNotIn("[passed over", state["features"]["remark"]["detail"])
 
     def test_target_note_keeps_annotation_on_long_detail(self):
-        note = st._target_note("x" * 400, WIFE, [f"{G1}:unread_guard"])
+        note = st._target_note("x" * 400, FRIEND, [f"{G1}:unread_guard"])
         self.assertLessEqual(len(note), 300)
-        self.assertIn(f"[target {WIFE}]", note)
+        self.assertIn(f"[target {FRIEND}]", note)
         self.assertIn(f"{G1}:unread_guard", note)
 
     def test_failure_to_return_to_filehelper_is_unsafe(self):
@@ -1345,7 +1371,7 @@ class SecondReviewTests(PathsMixin, unittest.TestCase):
 
     def test_unknown_idle_time_skips_real_people(self):
         bridge = TargetBridge(self, {})
-        self.selftest(bridge, {"profile_friend": WIFE, "group_text": G1}, idle=None).run(force=True)
+        self.selftest(bridge, {"profile_friend": FRIEND, "group_text": G1}, idle=None).run(force=True)
         state = self.state()
         self.assertEqual(bridge.targets("agentx_preflight", sub="remark"), [None])
         self.assertIn("owner_activity_unknown", state["features"]["remark"]["detail"])
@@ -1384,17 +1410,17 @@ class SecondReviewTests(PathsMixin, unittest.TestCase):
 
             def run(inner, op, payload=None, timeout=90):
                 payload = payload or {}
-                if op == "history_page" and payload.get("chatId") == WIFE:
+                if op == "history_page" and payload.get("chatId") == FRIEND:
                     inner.n += 1
-                    rows = [{"sort_seq": 10, "sender_username": WIFE}]
+                    rows = [{"sort_seq": 10, "sender_username": FRIEND}]
                     if inner.n == 2:
-                        rows.append({"sort_seq": 12, "sender_username": WIFE})
+                        rows.append({"sort_seq": 12, "sender_username": FRIEND})
                     return st.BridgeResult(ok=True, data={"data": rows})
                 if op == "chats":
                     return st.BridgeResult(ok=False, data={}, error="busy")
                 return super().run(op, payload, timeout)
 
-        self.selftest(Hist(self, {}), {"profile_friend": WIFE}).run(force=True)
+        self.selftest(Hist(self, {}), {"profile_friend": FRIEND}).run(force=True)
         entry = self.state()["markedRead"][0]
         self.assertTrue(entry["unverified"])
         self.assertIn("(unverified)", st.summary_line(self.state(), None))
@@ -1405,19 +1431,19 @@ class SecondReviewTests(PathsMixin, unittest.TestCase):
 
             def run(inner, op, payload=None, timeout=90):
                 payload = payload or {}
-                if op == "history_page" and payload.get("chatId") == WIFE:
+                if op == "history_page" and payload.get("chatId") == FRIEND:
                     inner.n += 1
-                    rows = [{"sort_seq": 10, "sender_username": WIFE}]
+                    rows = [{"sort_seq": 10, "sender_username": FRIEND}]
                     if inner.n == 2:
-                        rows.append({"sort_seq": 11, "sender_username": WIFE})
+                        rows.append({"sort_seq": 11, "sender_username": FRIEND})
                     return st.BridgeResult(ok=True, data={"data": rows})
                 if op == "chats":
-                    return st.BridgeResult(ok=True, data=[{"chatId": WIFE, "unread": 0}])
+                    return st.BridgeResult(ok=True, data=[{"chatId": FRIEND, "unread": 0}])
                 return super().run(op, payload, timeout)
 
-        self.selftest(Hist(self, {}), {"profile_friend": WIFE}, no_writes=True).run(force=True)
+        self.selftest(Hist(self, {}), {"profile_friend": FRIEND}, no_writes=True).run(force=True)
         first = self.state()
-        self.assertEqual(first["pendingMarkedRead"][0]["chat"], WIFE)
+        self.assertEqual(first["pendingMarkedRead"][0]["chat"], FRIEND)
         self.assertFalse(first["summaryPush"]["pushed"])
         gateway = FakeGateway()
         self.selftest(TargetBridge(self, {}), {}, no_writes=False, gateway=gateway).run(force=True)

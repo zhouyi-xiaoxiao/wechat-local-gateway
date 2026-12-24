@@ -43,6 +43,7 @@ bridge = importlib.util.module_from_spec(BRIDGE_SPEC)
 BRIDGE_SPEC.loader.exec_module(bridge)
 
 OWNER_WXID = "wxid_owner0000001"
+WAIT = 30  # seconds to wait for something that must happen; only a slow machine gets near it
 
 
 def text_sha(text):
@@ -113,7 +114,7 @@ class GatewayV4Tests(unittest.TestCase):
                 thread.start()
             barrier.wait()
             for thread in threads:
-                thread.join(2)
+                thread.join(WAIT)
             self.assertEqual(sorted(outcomes), [False, True])
             self.assertEqual(archive.get_send(key)["attempt_count"], 2)
 
@@ -206,7 +207,7 @@ class GatewayV4Tests(unittest.TestCase):
                 f"http://127.0.0.1:{server.server_port}/v1/capabilities",
                 headers={"Authorization": "Bearer " + "r" * 40},
             )
-            with urllib.request.urlopen(read_request, timeout=2) as response:
+            with urllib.request.urlopen(read_request, timeout=WAIT) as response:
                 self.assertEqual(response.status, 200)
             write_request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_port}/v1/messages/text",
@@ -219,7 +220,7 @@ class GatewayV4Tests(unittest.TestCase):
                 },
             )
             with self.assertRaises(urllib.error.HTTPError) as error:
-                urllib.request.urlopen(write_request, timeout=2)
+                urllib.request.urlopen(write_request, timeout=WAIT)
             self.assertEqual(error.exception.code, 403)
         finally:
             server.shutdown()
@@ -284,6 +285,11 @@ class GatewayV4Tests(unittest.TestCase):
         self.assertEqual(result["detail"]["bridge"]["stage"], "backend_gate")
         self.assertFalse(result["detail"]["bridge"]["dispatchAttempted"])
         self.assertEqual(calls, [])
+
+    def test_text_hash_is_the_one_the_mcp_server_sends(self):
+        # tests/test-mcp-behavior.mjs checks the MCP server against the same pair
+        self.assertEqual(gateway.text_sha256("第一行\r\n第二行\r尾行\n\n"),
+                         "8cb27d6de8a41cb01ed0819d2524041d205bd5ab9181abf01eadff964ede6dd3")
 
     def test_send_requires_matching_text_sha256_before_any_dispatch(self):
         state = gateway.GatewayState({"bind": "127.0.0.1", "port": 3211})
@@ -409,6 +415,9 @@ class GatewayV4Tests(unittest.TestCase):
 
     def test_group_creation_is_idempotent_after_verified_readback(self):
         state = gateway.GatewayState({"bind": "127.0.0.1", "port": 3211})
+        # the UI writer is off by default (allowLegacyUiWrites=false);
+        # the deployed config enables it
+        state.allow_legacy_ui_writes = True
         state.phase = "connected"
         calls = []
 
@@ -441,7 +450,7 @@ class GatewayV4Tests(unittest.TestCase):
 
         def fake_worker(operation, payload=None, timeout=90):
             entered.set()
-            release.wait(2)
+            release.wait(WAIT)
             return {"verified": True, **typed_sha(payload)}
 
         state._worker = fake_worker
@@ -449,9 +458,9 @@ class GatewayV4Tests(unittest.TestCase):
         accepted = state.send_text("filehelper", "fixture", key, expected_sha256=text_sha("fixture"),
                                     respond_async=True)
         self.assertEqual(accepted["status"], "pending")
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(entered.wait(WAIT))
         release.set()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline:
             current = state.outbound_status(key)
             if current["status"] != "pending":
@@ -467,10 +476,12 @@ class GatewayV4Tests(unittest.TestCase):
         state.phase = "starting"
         probe_entered = threading.Event()
         probe_release = threading.Event()
+        probe_done = threading.Event()
 
         def slow_refresh():
             probe_entered.set()
-            probe_release.wait(2)
+            probe_release.wait(WAIT)
+            probe_done.set()
 
         state._refresh_connection_state = slow_refresh
         worker_calls = []
@@ -483,15 +494,13 @@ class GatewayV4Tests(unittest.TestCase):
 
         state._worker = refusing_worker
         key = "async-probe-" + uuid.uuid4().hex
-        started = time.monotonic()
         accepted = state.send_text("filehelper", "fixture", key, expected_sha256=text_sha("fixture"),
                                     respond_async=True)
-        elapsed = time.monotonic() - started
         self.assertEqual(accepted["status"], "pending")
-        self.assertLess(elapsed, 0.25)
-        self.assertTrue(probe_entered.wait(1))
+        self.assertTrue(probe_entered.wait(WAIT))
+        self.assertFalse(probe_done.is_set())  # accepted while the probe was still running
         probe_release.set()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline:
             if state.outbound_status(key)["status"] != "pending":
                 break
@@ -509,7 +518,7 @@ class GatewayV4Tests(unittest.TestCase):
 
         def fake_worker(operation, payload=None, timeout=90):
             entered.set()
-            release.wait(2)
+            release.wait(WAIT)
             return {"verified": True, "timings": {"fixtureMs": 1}, **typed_sha(payload)}
 
         state._worker = fake_worker
@@ -534,21 +543,21 @@ class GatewayV4Tests(unittest.TestCase):
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=2) as response:
+            with urllib.request.urlopen(request, timeout=WAIT) as response:
                 accepted = json.load(response)
                 self.assertEqual(response.status, 202)
                 self.assertEqual(response.headers["Preference-Applied"], "respond-async")
                 location = response.headers["Location"]
             self.assertEqual(accepted["status"], "pending")
-            self.assertTrue(entered.wait(1))
+            self.assertTrue(entered.wait(WAIT))
             release.set()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + WAIT
             while time.monotonic() < deadline:
                 status_request = urllib.request.Request(
                     f"http://127.0.0.1:{server.server_port}{location}",
                     headers={"X-API-Key": "k" * 40},
                 )
-                with urllib.request.urlopen(status_request, timeout=2) as response:
+                with urllib.request.urlopen(status_request, timeout=WAIT) as response:
                     current = json.load(response)
                 if current["status"] != "pending":
                     break
@@ -1140,10 +1149,10 @@ class BridgeWorkerTests(unittest.TestCase):
         # 2026-10-19: an unnamed group 61 notches below a list that started
         # mid-way was missed by the old 40-step limit.
         names = ["Chat %03d" % index for index in range(400)]
-        names[300] = "Ethan、Rock、Fuye"
-        opened, state = self._open_group(names, 20, ["Ethan", "Rock", "Fuye"])
+        names[300] = "Alex、Blake、Casey"
+        opened, state = self._open_group(names, 20, ["Alex", "Blake", "Casey"])
         self.assertTrue(opened)
-        self.assertEqual(state["clicked"], ["session_item_Ethan、Rock、Fuye"])
+        self.assertEqual(state["clicked"], ["session_item_Alex、Blake、Casey"])
         # Several notches per step, still never jumping over the viewport.
         self.assertLess(len(state["wheel"]), 2 * 300)
 
@@ -1307,14 +1316,15 @@ class BridgeWorkerTests(unittest.TestCase):
 
     def test_cross_process_lock_serializes_cache_access(self):
         code = (
-            "import importlib.util,sys,time;"
+            "import importlib.util,sys;"
             "s=importlib.util.spec_from_file_location('child_bridge',sys.argv[1]);"
             "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
             "\nwith m.exclusive_bridge_lock(timeout=2):"
-            "\n print('LOCKED',flush=True);time.sleep(.6)"
+            "\n print('LOCKED',flush=True);sys.stdin.read()"
         )
         child = subprocess.Popen(
             [sys.executable, "-c", code, str(BRIDGE_TARGET)],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -1326,7 +1336,7 @@ class BridgeWorkerTests(unittest.TestCase):
                 with bridge.exclusive_bridge_lock(timeout=0.1):
                     pass
         finally:
-            _, stderr = child.communicate(timeout=3)
+            _, stderr = child.communicate(timeout=WAIT)
         self.assertEqual(child.returncode, 0, stderr)
 
     def test_zstd_and_line_endings(self):
@@ -1583,11 +1593,14 @@ class BridgeWorkerTests(unittest.TestCase):
                     result.row_factory = sqlite3.Row
                     return result
 
+            # The 微信号 is one more thing to search by, never a title that proves
+            # who is open: no "expectedNames" here.
             self.assertEqual(
                 bridge.resolve_send_target(FakeDB(), "wxid_fixture"),
                 {
                     "query": "Display Name", "expectedName": "Display Name",
                     "alwaysSearch": False, "uniqueDisplay": True,
+                    "fallbackQueries": ["public_alias"],
                 },
             )
 
@@ -1611,8 +1624,8 @@ class BridgeWorkerTests(unittest.TestCase):
         return FakeDB()
 
     def test_custom_wechat_id_classification(self):
-        self.assertEqual(bridge.custom_wechat_id("feixiang-3"), "feixiang-3")
-        self.assertEqual(bridge.custom_wechat_id("F1268807880"), "F1268807880")
+        self.assertEqual(bridge.custom_wechat_id("sample-3"), "sample-3")
+        self.assertEqual(bridge.custom_wechat_id("A1000000001"), "A1000000001")
         for bad in ("wxid_abc123", "gh_abc123", "1@chatroom", "filehelper", "weixin", "",
                     None, "12345678", "ab", "a" * 21, "has space", "名字abcd"):
             self.assertEqual(bridge.custom_wechat_id(bad), "", repr(bad))
@@ -1620,19 +1633,19 @@ class BridgeWorkerTests(unittest.TestCase):
     def test_duplicate_name_custom_id_searches_by_id_only_for_profile_writes(self):
         with tempfile.TemporaryDirectory() as directory:
             db = self._custom_id_db(directory, [
-                ("feixiang-3", "", "Halo", ""),
+                ("sample-3", "", "Halo", ""),
                 ("wxid_other1", "", "Halo", ""),
                 ("wxid_other2", "", "", "Halo"),
             ])
             # Message sends keep refusing: no profile-card check follows them.
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
-                bridge.resolve_send_target(db, "feixiang-3")
+                bridge.resolve_send_target(db, "sample-3")
             self.assertEqual(
-                bridge.resolve_send_target(db, "feixiang-3", allow_id_search=True),
+                bridge.resolve_send_target(db, "sample-3", allow_id_search=True),
                 {
-                    "query": "feixiang-3", "expectedName": "Halo",
+                    "query": "sample-3", "expectedName": "Halo",
                     "alwaysSearch": True, "idSearch": True,
-                    "verifyProfileId": "feixiang-3",
+                    "verifyProfileId": "sample-3",
                 },
             )
             # An auto-assigned wxid_ is not searchable: still ambiguous.
@@ -1642,11 +1655,11 @@ class BridgeWorkerTests(unittest.TestCase):
     def test_custom_id_search_refuses_when_id_clashes_or_alias_exists(self):
         with tempfile.TemporaryDirectory() as directory:
             db = self._custom_id_db(directory, [
-                ("feixiang-3", "", "Halo", ""),
-                ("wxid_other1", "feixiang-3", "Halo", ""),
+                ("sample-3", "", "Halo", ""),
+                ("wxid_other1", "sample-3", "Halo", ""),
             ])
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
-                bridge.resolve_send_target(db, "feixiang-3", allow_id_search=True)
+                bridge.resolve_send_target(db, "sample-3", allow_id_search=True)
         with tempfile.TemporaryDirectory() as directory:
             db = self._custom_id_db(directory, [
                 ("custom-user", "", "", ""),
@@ -1667,9 +1680,9 @@ class BridgeWorkerTests(unittest.TestCase):
 
     def test_unique_display_unchanged_with_id_search(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._custom_id_db(directory, [("feixiang-3", "", "Halo", "")])
+            db = self._custom_id_db(directory, [("sample-3", "", "Halo", "")])
             self.assertEqual(
-                bridge.resolve_send_target(db, "feixiang-3", allow_id_search=True),
+                bridge.resolve_send_target(db, "sample-3", allow_id_search=True),
                 {"query": "Halo", "expectedName": "Halo", "alwaysSearch": False, "uniqueDisplay": True},
             )
 
@@ -1755,10 +1768,10 @@ class FileFetchTests(unittest.TestCase):
         total_xml = f"<totallen>{total}</totallen>" if total is not None else ""
         md5_xml = f"<md5>{md5}</md5>" if md5 else "<md5 />"
         return (
-            'Ethan0613:\n<?xml version="1.0"?>\n<msg><appmsg appid="" sdkver="0">'
+            'Alex0101:\n<?xml version="1.0"?>\n<msg><appmsg appid="" sdkver="0">'
             f"<title>{escape(title)}</title><type>{app_type}</type>"
             f"<appattach>{total_xml}<fileext>x</fileext></appattach>{md5_xml}"
-            "</appmsg><fromusername>Ethan0613</fromusername></msg>"
+            "</appmsg><fromusername>Alex0101</fromusername></msg>"
         ).encode("utf-8")
 
     def _insert(self, local_id, content, local_type=None, create_time=None):
@@ -1951,7 +1964,7 @@ class FileFetchTests(unittest.TestCase):
             f"http://127.0.0.1:{server.server_port}/v1/files?{query}", headers=headers
         )
         try:
-            with urllib.request.urlopen(request, timeout=5) as response:
+            with urllib.request.urlopen(request, timeout=WAIT) as response:
                 return response.status, dict(response.headers), response.read()
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers), exc.read()
@@ -2213,17 +2226,29 @@ class TrimmedNameTests(unittest.TestCase):
     def test_trailing_space_remark_stays_unique_target(self):
         with tempfile.TemporaryDirectory() as directory:
             db = self._db(directory, [("wxid_a", "", "Nick", "测试员 abc "), ("wxid_b", "", "Other", "测试员")])
-            self.assertEqual(bridge.resolve_send_target(db, "wxid_a"), {
-                "query": "测试员 abc ", "expectedName": "测试员 abc ", "alwaysSearch": False, "uniqueDisplay": True})
-            # profile writes also try the nickname when the remark is buried in results
-            self.assertEqual(bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)["fallbackQueries"], ["Nick"])
+            # Sends and profile writes alike: the untrimmed remark stays the target, the
+            # nickname (nobody else has it) is a second title and a second search query.
+            for profile_write in (False, True):
+                self.assertEqual(bridge.resolve_send_target(db, "wxid_a", allow_id_search=profile_write), {
+                    "query": "测试员 abc ", "expectedName": "测试员 abc ", "alwaysSearch": False, "uniqueDisplay": True,
+                    "expectedNames": ["测试员 abc ", "Nick"], "fallbackQueries": ["Nick"]})
 
-    def test_common_remark_gets_nickname_and_alias_fallback_for_profile_writes_only(self):
+    def test_common_remark_gets_nickname_and_alias_fallback_for_sends_and_profile_writes(self):
+        """Sends got the fallbacks on 2026-12-01.  What keeps them safe is that a fallback only
+        changes what is typed: tests/test_send_identity.py checks which rows may be clicked."""
         with tempfile.TemporaryDirectory() as directory:
             db = self._db(directory, [("wxid_a", "oops_id", "Oops", "abc"), ("wxid_b", "", "abc fan", "abc x")])
-            self.assertNotIn("fallbackQueries", bridge.resolve_send_target(db, "wxid_a"))
-            self.assertEqual(bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)["fallbackQueries"],
-                             ["Oops", "oops_id"])
+            for profile_write in (False, True):
+                target = bridge.resolve_send_target(db, "wxid_a", allow_id_search=profile_write)
+                self.assertEqual((target["query"], target["expectedName"]), ("abc", "abc"))
+                self.assertEqual(target["fallbackQueries"], ["Oops", "oops_id"])
+
+    def test_remark_ending_in_a_period_is_also_searched_without_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = self._db(directory, [("wxid_a", "", "Nick", "Fixture Moon.")])
+            target = bridge.resolve_send_target(db, "wxid_a")
+            self.assertEqual((target["query"], target["fallbackQueries"]),
+                             ("Fixture Moon.", ["Fixture Moon", "Nick"]))
 
     def test_trimmed_duplicate_is_not_searched_by_name(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2233,7 +2258,7 @@ class TrimmedNameTests(unittest.TestCase):
 
 
 class FriendOnlyNameTests(unittest.TestCase):
-    """2026-10-30 「Gina」: a friend shares the name only with a group member who is not a
+    """2026-10-30 「Dana」: a friend shares the name only with a group member who is not a
     friend (local_type 3) and has no chat session; search lists only the friend, so a
     profile-dialog write may search by the name (the card's 微信号 is still checked)."""
 
@@ -2268,12 +2293,12 @@ class FriendOnlyNameTests(unittest.TestCase):
 
     def test_profile_write_searches_name_shared_only_with_stranger(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("wxid_b", "", "Gina", "", 3)])
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("wxid_b", "", "Dana", "", 3)])
             target = bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
-            self.assertEqual(target["query"], "Gina")
-            self.assertEqual(target["expectedName"], "Gina")
+            self.assertEqual(target["query"], "Dana")
+            self.assertEqual(target["expectedName"], "Dana")
             self.assertTrue(target["friendOnlyName"])
-            self.assertTrue(target["alwaysSearch"])          # never reuse an open chat titled Gina
+            self.assertTrue(target["alwaysSearch"])          # never reuse an open chat titled Dana
             self.assertNotIn("uniqueDisplay", target)
             # message sends stay strict
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
@@ -2281,36 +2306,36 @@ class FriendOnlyNameTests(unittest.TestCase):
 
     def test_trimmed_stranger_clash_also_allowed(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Nick", "Gina ", 1), ("wxid_b", "", "Gina", "", 3)])
+            db = self._db(directory, [("wxid_a", "", "Nick", "Dana ", 1), ("wxid_b", "", "Dana", "", 3)])
             self.assertTrue(bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)["friendOnlyName"])
 
     def test_stranger_with_session_stays_refused(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("wxid_b", "", "Gina", "", 3)],
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("wxid_b", "", "Dana", "", 3)],
                           sessions=["wxid_b"])
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
 
     def test_two_friends_with_same_name_stay_refused(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("wxid_b", "", "Gina", "", 1)])
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("wxid_b", "", "Dana", "", 1)])
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
 
     def test_other_kinds_or_no_session_db_stay_refused(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("gina@chatroom", "", "Gina", "", 2)])
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("dana@chatroom", "", "Dana", "", 2)])
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("wxid_b", "", "Gina", "", 3)],
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("wxid_b", "", "Dana", "", 3)],
                           with_session_db=False)
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
 
     def test_session_db_open_failure_stays_refused(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("wxid_b", "", "Gina", "", 3)])
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("wxid_b", "", "Dana", "", 3)])
             real_open = db._open
 
             def broken(rel):
@@ -2321,14 +2346,14 @@ class FriendOnlyNameTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 1), ("wxid_b", "", "Gina", "", 3)])
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 1), ("wxid_b", "", "Dana", "", 3)])
             db.unkeyed = ["session/session.db"]
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
 
     def test_target_must_be_a_friend(self):
         with tempfile.TemporaryDirectory() as directory:
-            db = self._db(directory, [("wxid_a", "", "Gina", "", 3), ("wxid_b", "", "Gina", "", 3)])
+            db = self._db(directory, [("wxid_a", "", "Dana", "", 3), ("wxid_b", "", "Dana", "", 3)])
             with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
                 bridge.resolve_send_target(db, "wxid_a", allow_id_search=True)
 
@@ -2337,7 +2362,7 @@ class FriendOnlyNameTests(unittest.TestCase):
             path = pathlib.Path(directory) / "contact.db"
             conn = sqlite3.connect(path)
             conn.execute("CREATE TABLE contact(username TEXT, alias TEXT, nick_name TEXT, remark TEXT)")
-            conn.executemany("INSERT INTO contact VALUES(?,?,?,?)", [("wxid_a", "", "Gina", ""), ("wxid_b", "", "Gina", "")])
+            conn.executemany("INSERT INTO contact VALUES(?,?,?,?)", [("wxid_a", "", "Dana", ""), ("wxid_b", "", "Dana", "")])
             conn.commit()
             conn.close()
 
@@ -2415,7 +2440,7 @@ def _build_agentx_profile(directory):
     labels_extra = _pb_varint(2, 2) + _pb_len(4, "签名") + _pb_len(5, "CN") + _pb_len(30, "1,3")
     rows = [
         (1, "wxid_self", 1, "me", 3, 0, 0, "", "示例用户", "example_user", "SLYH", "", "", "", 0, None),
-        (2, "wxid_peer", 1, "peeralias", 0x803, 0, 0, "家人甲", "Yuaan", "yuaan", "Y", "aiqi", "AQ", "desc", 0, labels_extra),
+        (2, "wxid_peer", 1, "peeralias", 0x803, 0, 0, "家人甲", "Casey", "casey", "C", "jiarenjia", "JRJ", "desc", 0, labels_extra),
         (3, "wxid_done", 1, "", 3, 0, 0, "Done", "done", "done", "D", "done", "D", "", 0, None),
         (4, "wxid_stranger", 3, "", 0, 0, 0, "", "Stranger", "stranger", "S", "", "", "", 0, None),
         (5, "123@chatroom", 2, "", 0x802, 0, 0, "", "Work group", "workgroup", "WG", "", "", "", 0, None),
@@ -2554,7 +2579,7 @@ class AgentxReads20261027Tests(unittest.TestCase):
         self.assertEqual((single["stats"]["n"], single["stats"]["lastFromSelf"]), (2, True))
 
     def test_people_decodes_labels_and_matches_pinyin(self):
-        result = agentx_reads.people(self.db, {"q": "aq"})
+        result = agentx_reads.people(self.db, {"q": "jrj"})
         self.assertEqual([item["username"] for item in result["data"]], ["wxid_peer"])
         person = result["data"][0]
         self.assertEqual(person["labels"], ["家人", "好友们"])
@@ -2783,7 +2808,7 @@ class AgentxGateway20261027Tests(unittest.TestCase):
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", data=data,
                                          headers=headers, method="POST" if body is not None else "GET")
         try:
-            with urllib.request.urlopen(request, timeout=5) as response:
+            with urllib.request.urlopen(request, timeout=WAIT) as response:
                 return response.status, json.loads(response.read())
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read())
@@ -2899,6 +2924,11 @@ class AgentxGateway20261027Tests(unittest.TestCase):
 class SendNavigationLeftovers20261028Tests(unittest.TestCase):
     """Search fallback with the 公众号 feed (or another tab) left in the main window."""
 
+    # The name goes into the toolbar's search box only (never the feed's), and that box is
+    # emptied once the result was clicked: left filled, its overlay keeps covering the opened
+    # chat and the title check fails (2026-12-01).
+    SEARCHED_THEN_CLEARED = [("toolbar", "Alpha", "before result"), ("toolbar", "", "after result")]
+
     class Rect:
         def __init__(self, left, top, right, bottom):
             self.left, self.top, self.right, self.bottom = left, top, right, bottom
@@ -2922,7 +2952,7 @@ class SendNavigationLeftovers20261028Tests(unittest.TestCase):
     def build(self, *, tab="chat", toolbar=1, invoke_works=True, right_edit=False, legacy="feed"):
         Ctl = self.Ctl
         state = {"tab": tab, "search_open": False, "chat": "Somebody Else", "events": [],
-                 "edit_values": []}
+                 "edits": []}
         test = self
         feed_button = Ctl("ButtonControl", "搜索", (932, 82, 988, 138), "mmui::XButton", "notify_button_x")
         deep = feed_button
@@ -2974,17 +3004,19 @@ class SendNavigationLeftovers20261028Tests(unittest.TestCase):
                 return list_node.GetChildren() if state["tab"] == "chat" else []
 
         class Edit:
-            def __init__(self, rect):
+            def __init__(self, which, rect):
+                self.which = which
                 self.BoundingRectangle = test.Rect(*rect)
 
             def GetValuePattern(self):
                 return self
 
             def SetValue(self, value):
-                state["edit_values"].append(value)
+                state["edits"].append((self.which, value, "after result" if "result-click" in state["events"]
+                                       else "before result"))
 
-        left_edit = Edit((158, 84, 360, 140))
-        feed_edit = Edit((600, 82, 900, 138))
+        left_edit = Edit("toolbar", (158, 84, 360, 140))
+        feed_edit = Edit("feed", (600, 82, 900, 138))
 
         class Absent:
             def Exists(self, *args):
@@ -3069,7 +3101,7 @@ class SendNavigationLeftovers20261028Tests(unittest.TestCase):
         driver, window, state, patches, feed, toolbar = self.build()
         self.assertTrue(self.open(driver, window, patches))
         self.assertEqual(state["events"], [("window-click", 555, "搜索", 304), "result-click"])
-        self.assertEqual(state["edit_values"], ["Alpha"])
+        self.assertEqual(state["edits"], self.SEARCHED_THEN_CLEARED)
         self.assertEqual(state["chat"], "Alpha")
 
     def test_other_tab_returns_to_the_chat_list_by_invoke_before_searching(self):
@@ -3094,7 +3126,7 @@ class SendNavigationLeftovers20261028Tests(unittest.TestCase):
         # the old first-match lookup is asked, but its right-pane answer is refused
         self.assertIn(("legacy-button", {"Name": "搜索"}), state["events"])
         self.assertFalse([e for e in state["events"] if isinstance(e, tuple) and e[0] == "window-click"])
-        self.assertEqual(state["edit_values"], [])
+        self.assertEqual(state["edits"], [])
 
     def test_legacy_lookup_still_used_when_it_finds_the_toolbar_button(self):
         driver, window, state, patches, feed, toolbar = self.build(toolbar=2, legacy="toolbar")
@@ -3106,7 +3138,7 @@ class SendNavigationLeftovers20261028Tests(unittest.TestCase):
         driver, window, state, patches, feed, toolbar = self.build(right_edit=True)
         self.assertTrue(self.open(driver, window, patches))
         self.assertEqual(state["events"], [("window-click", 555, "搜索", 304), "result-click"])
-        self.assertEqual(state["edit_values"], ["Alpha"])
+        self.assertEqual(state["edits"], self.SEARCHED_THEN_CLEARED)
 
     def test_search_button_must_be_unique_left_of_the_list(self):
         driver, window, state, patches, feed, toolbar = self.build(toolbar=2)

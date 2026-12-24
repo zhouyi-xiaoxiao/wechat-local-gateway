@@ -2194,8 +2194,8 @@ def _personal_title_matches(name, target: dict) -> bool:
     """True when the open chat input is this personal target.
 
     Session cells often show the remark while the chat input Name shows the
-    nickname (2026-12-01, 冯三 Peace. vs Peace.).  Accept any of the
-    contact's own names recorded at resolve time.
+    nickname (2026-12-01).  ``expectedNames`` therefore adds the nickname, but
+    resolve_send_target records it only when no other chat can carry it.
     """
     names = [target.get("expectedName")]
     names.extend(target.get("expectedNames") or [])
@@ -2210,12 +2210,15 @@ def _personal_title_matches(name, target: dict) -> bool:
     return False
 
 
+NAV_DEBUG_MAX_BYTES = 1024 * 1024  # the diagnostics hold contact names: start over beyond this
+
+
 def _debug_nav_dump(driver, window, target, **extra) -> None:
     """Write one navigate diagnostic (titles only; never message text)."""
     try:
         from datetime import datetime, timezone
         home = Path(os.environ.get("WECHAT_GATEWAY_HOME") or Path(__file__).resolve().parent.parent)
-        path = home / "state" / "nav-debug-liuyueqi.jsonl"
+        path = home / "state" / "nav-debug.jsonl"
         rec = {"ts": datetime.now(timezone.utc).isoformat(), **extra}
         rec["expectedName"] = target.get("expectedName")
         rec["expectedNames"] = target.get("expectedNames")
@@ -2233,7 +2236,8 @@ def _debug_nav_dump(driver, window, target, **extra) -> None:
                 "personalMatch": _personal_title_matches(raw, target),
             }
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
+        full = path.exists() and path.stat().st_size >= NAV_DEBUG_MAX_BYTES
+        with path.open("w" if full else "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         return
@@ -2248,6 +2252,19 @@ def _group_target_matches(title, target: dict) -> bool:
     return _group_title_matches(title, _group_identity_names(target))
 
 
+def _name_used_elsewhere(conn, username: str, name: str) -> bool:
+    """True when another contact or group has ``name`` as its remark or nickname.
+
+    Names are compared the way titles are (_name_forms).  A nickname counts even
+    behind a remark, because a chat input may show it.
+    """
+    wanted = _name_forms(name)
+    return any(
+        not wanted.isdisjoint(_name_forms(row[0]) | _name_forms(row[1]))
+        for row in conn.execute("SELECT remark, nick_name FROM contact WHERE username<>?", (username,))
+    )
+
+
 def _named_group_conflict(conn, receiver: str, title: str):
     """Why a named group's title cannot identify ``receiver`` uniquely, or None.
 
@@ -2255,12 +2272,7 @@ def _named_group_conflict(conn, receiver: str, title: str):
     session cell and the open chat ambiguous.  Lookup failures fail closed.
     """
     try:
-        row = conn.execute(
-            "SELECT username FROM contact WHERE username<>? AND (remark=? OR "
-            "((remark IS NULL OR remark='') AND nick_name=?)) LIMIT 1",
-            (receiver, title, title),
-        ).fetchone()
-        if row is not None:
+        if _name_used_elsewhere(conn, receiver, title):
             return "another chat has the same title"
     except Exception as exc:
         return f"identity collision check failed ({type(exc).__name__})"
@@ -2323,6 +2335,62 @@ def custom_wechat_id(username) -> str:
     return user
 
 
+def _usernames_with_session(db, usernames) -> set[str] | None:
+    """Which of ``usernames`` have a chat session; None when session.db cannot tell."""
+    users = list(usernames)
+    found = None
+    for rel, path, _ in db._db_files:
+        if os.path.basename(path) != "session.db" or rel in set(db.unkeyed):
+            continue
+        sconn = None
+        try:
+            sconn = db._open(rel)
+            marks = ",".join("?" * len(users))
+            rows = sconn.execute(
+                f"SELECT username FROM SessionTable WHERE username IN ({marks})", users).fetchall()
+        except Exception:  # unreadable session.db, sqlcipher or schema differences: stay strict
+            return None
+        finally:
+            if sconn is not None:
+                sconn.close()
+        found = (found or set()) | {str(row[0]) for row in rows}
+    return found
+
+
+def _names_other_chats_use(db, conn, username: str, names) -> tuple[set[str], set[str]]:
+    """Which of ``names`` another chat could be titled with: (shown, hidden).
+
+    Right before a send the title of the open chat is the only proof of who it
+    is, so a name counts as proof only while no other chat can carry it.  Names
+    are compared the way titles are (_name_forms).  ``shown``: another contact or
+    group is displayed under the name.  ``hidden``: somebody displayed under a
+    remark has it as nickname or 微信号, which a chat input may show instead.
+    Group members who are not friends (local_type 3) and have no session have no
+    chat window and do not count; if that cannot be read, everybody counts.
+    """
+    wanted = {name: _name_forms(name) for name in names}
+    forms_of_interest = set().union(*wanted.values())
+    typed = "local_type" in {row[1] for row in conn.execute("PRAGMA table_info(contact)")}
+    hits = []  # (name, displayed under it, username when a non-friend group member)
+    for row in conn.execute(
+        "SELECT username, remark, nick_name, alias, " + ("local_type" if typed else "NULL")
+        + " FROM contact WHERE username<>?", (username,)
+    ):
+        others = [value for value in row[1:4] if str(value or "").strip()]
+        stranger = str(row[0]) if int(row[4] or 0) == 3 else None
+        for index, other in enumerate(others):
+            forms = _name_forms(other)
+            if forms.isdisjoint(forms_of_interest):
+                continue
+            hits.extend((name, index == 0, stranger) for name, mine in wanted.items() if forms & mine)
+    strangers = {user for _, _, user in hits if user}
+    sessions = _usernames_with_session(db, strangers) if strangers else set()
+    windowless = set() if sessions is None else strangers - sessions
+    shown = {name for name, displayed, user in hits if displayed and user not in windowless}
+    hidden = {name for name, displayed, user in hits if not displayed and user not in windowless}
+    return shown, hidden
+
+
 def _only_searchable_with_name(db, conn, username: str, display: str) -> bool:
     """True when ``username`` is a friend and every other contact shown as ``display``
     (trimmed) is a non-friend group member (local_type 3) with no chat session.
@@ -2347,25 +2415,7 @@ def _only_searchable_with_name(db, conn, username: str, display: str) -> bool:
         return False
     if any(int(r["local_type"] or 0) != 3 for r in rows if r["username"] != username):
         return False
-    checked = False
-    for rel, path, _ in db._db_files:
-        if os.path.basename(path) != "session.db" or rel in set(db.unkeyed):
-            continue
-        sconn = None
-        try:
-            sconn = db._open(rel)
-            marks = ",".join("?" * len(others))
-            if sconn.execute(
-                f"SELECT 1 FROM SessionTable WHERE username IN ({marks}) LIMIT 1", others,
-            ).fetchone():
-                return False
-            checked = True
-        except Exception:  # unreadable session.db, sqlcipher or schema differences: stay strict
-            return False
-        finally:
-            if sconn is not None:
-                sconn.close()
-    return checked
+    return _usernames_with_session(db, others) == set()
 
 
 FILEHELPER_PREPARED_PATH = RUNTIME_HOME / "state" / "last-filehelper-prepared.json"
@@ -2484,7 +2534,7 @@ def _backup_and_clear_filehelper_draft(input_control, draft: str, reason: str, m
 
 
 def _display_name_clash(db, username: str, display: str) -> bool:
-    """True when another contact/group is displayed as ``display`` (unreadable = True)."""
+    """True when another contact/group may be titled ``display`` (unreadable = True)."""
     checked = False
     files = getattr(db, "_db_files", None)
     if files is None:  # test doubles without a profile
@@ -2495,10 +2545,7 @@ def _display_name_clash(db, username: str, display: str) -> bool:
         conn = None
         try:
             conn = db._open(rel)
-            if conn.execute(
-                "SELECT 1 FROM contact WHERE username<>? AND "
-                "TRIM(COALESCE(NULLIF(remark,''),nick_name))=? LIMIT 1", (username, display),
-            ).fetchone():
+            if _name_used_elsewhere(conn, username, display):
                 return True
             checked = True
         except Exception:
@@ -2667,7 +2714,13 @@ def resolve_send_target(db, receiver: str, *, allow_id_search: bool = False) -> 
                         "SELECT count(*) FROM contact "
                         "WHERE TRIM(COALESCE(NULLIF(remark,''),nick_name))=?", (display.strip(),),
                     ).fetchone()[0]) == 1
-                if display and trimmed_unique:
+                nickname = row["nick_name"]
+                shown, hidden = _names_other_chats_use(
+                    db, conn, row["username"], [name for name in (display, nickname) if name])
+                # Another chat shown under a name that compares equal (「Tom.」 and 「Tom」)
+                # leaves nothing to tell them apart before a send; a profile write goes on,
+                # because the profile card's 微信号 is checked before anything is edited.
+                if display and trimmed_unique and (allow_id_search or display not in shown):
                     display_count = conn.execute(
                         "SELECT count(*) FROM contact "
                         "WHERE COALESCE(NULLIF(remark,''),nick_name)=?", (display,),
@@ -2676,12 +2729,20 @@ def resolve_send_target(db, receiver: str, *, allow_id_search: bool = False) -> 
                         result = {
                             "query": display, "expectedName": display,
                             "alwaysSearch": False, "uniqueDisplay": True,
-                            "expectedNames": [v for v in (display, row["nick_name"], row["alias"]) if str(v or "").strip()],
                         }
+                        if display in shown or display in hidden:
+                            # An open chat with this title may be somebody else's: never
+                            # reuse it, go through the session list or search instead.
+                            result["alwaysSearch"] = True
+                            result["nameClash"] = True
+                        if (nickname and _norm_name(nickname) not in ("", _norm_name(display))
+                                and nickname not in shown and nickname not in hidden):
+                            # The chat input may show the nickname (2026-12-01).
+                            result["expectedNames"] = [display, nickname]
                         # Fallbacks also apply to message sends (2026-12-01): Weixin
                         # search may not find a unique remark that ends with a period.
-                        # Try a period-stripped form, then nickname and 微信号; the
-                        # opened chat still has to match ``display``.
+                        # Try a period-stripped form, then nickname and 微信号; only a
+                        # result row that shows ``display`` is ever clicked.
                         extra = []
                         stripped = str(display or "").rstrip().rstrip(".。．").rstrip()
                         if stripped and _norm_name(stripped) != _norm_name(display) and stripped not in extra:
@@ -2703,16 +2764,6 @@ def resolve_send_target(db, receiver: str, *, allow_id_search: bool = False) -> 
                         "query": row["alias"], "expectedName": display,
                         "alwaysSearch": True,
                     }
-                if display and trimmed_unique:
-                    duplicate_count = conn.execute(
-                        "SELECT count(*) FROM contact "
-                        "WHERE COALESCE(NULLIF(remark,''),nick_name)=?", (display,),
-                    ).fetchone()[0]
-                    if int(duplicate_count) == 1:
-                        return {
-                            "query": display, "expectedName": display,
-                            "alwaysSearch": False,
-                        }
                 custom_id = custom_wechat_id(row["username"]) if allow_id_search else ""
                 if custom_id and display and not row["alias"]:
                     id_clash = conn.execute(
@@ -2726,7 +2777,7 @@ def resolve_send_target(db, receiver: str, *, allow_id_search: bool = False) -> 
                             "verifyProfileId": custom_id,
                         }
                 if allow_id_search and display and _only_searchable_with_name(db, conn, row["username"], display):
-                    # Profile-dialog writes only (2026-10-30, 「Gina」): the other contacts with
+                    # Profile-dialog writes only (2026-10-30, 「Dana」): the other contacts with
                     # this name are group members who are not friends and have no chat session,
                     # so 联系人/最常使用/最近使用 can only list this one.  The profile card's
                     # 微信号 is still checked against the wxid before anything is edited.
@@ -3156,7 +3207,7 @@ def _name_forms(text) -> set[str]:
     """Exact comparison forms for a personal name, plus one trailing period.
 
     Weixin search and some chat titles drop a final ASCII/fullwidth period
-    (2026-12-01: remark ending in 'Peace.' was not found as a search query /
+    (2026-12-01: a remark ending in a period was not found as a search query /
     did not match the result title).  Whitespace is already handled by
     _norm_name.  An empty form is never used as a match.
     """
@@ -4227,6 +4278,29 @@ def _open_chat_window_message(driver, window, target: dict, nav: dict | None = N
     raise RuntimeError("Weixin did not open the exact requested chat")
 
 
+def _open_send_target(driver, window, target: dict, nav: dict) -> bool:
+    """_open_chat_window_message for a send, where the title alone proves who is open.
+
+    If another chat can have the target's title and a chat with that title is
+    open, a click that Weixin ignores would look like success.  So File Transfer
+    is opened first, and nothing is sent while the title stays the same.
+    """
+    if target.get("alwaysSearch") and not target.get("isGroup") and not target.get("functionItem"):
+        def same_title():
+            current = driver._chat_input(window)
+            return current is not None and _personal_title_matches(current.Name, target)
+
+        if same_title():
+            _open_chat_window_message(driver, window, {
+                "query": "文件传输助手", "expectedName": "文件传输助手",
+                "alwaysSearch": True, "functionItem": True,
+            })
+            if same_title():
+                raise SendOperationError("The open chat has the same title and may be somebody else's",
+                                         stage="navigate", dispatch_attempted=False)
+    return _open_chat_window_message(driver, window, target, nav)
+
+
 def _personal_control_hwnd(control) -> int:
     """Resolve the native owner through Weixin's observed deep virtual tree."""
     current = control
@@ -4341,7 +4415,7 @@ def background_send_text(target: dict, text: str, *, probe_only: bool = False) -
     try:
         stage = "navigate"
         navigation_started = time.perf_counter()
-        navigation_required = _open_chat_window_message(driver, window, target, nav)
+        navigation_required = _open_send_target(driver, window, target, nav)
         timings["navigateMs"] = _elapsed_ms(navigation_started)
         stage = "target_verify"
         input_control = driver._chat_input(window)
@@ -4988,7 +5062,7 @@ def background_send_file(target: dict, file_path: str, *, dry_run: bool = False)
             raise SendOperationError("Another Weixin dialog is open", stage=stage)
         stage = "navigate"
         navigation_started = time.perf_counter()
-        navigation_required = _open_chat_window_message(driver, window, target, nav)
+        navigation_required = _open_send_target(driver, window, target, nav)
         timings["navigateMs"] = _elapsed_ms(navigation_started)
         stage = "target_verify"
         input_control = driver._chat_input(window)
@@ -6064,6 +6138,9 @@ def execute(operation: str, payload: dict):
         return _file_send_readback(db, receiver, file_name, md5, int(payload.get("baselineSeq") or 0),
                                    wait=wait)
     if operation == "create_group":
+        blocked = _writes_block_reason("group", None)
+        if blocked:
+            raise SendOperationError(blocked, stage="writes_paused", dispatch_attempted=False)
         members = payload.get("members") or []
         return background_create_group(members)
     # Contract ops 2026-11-09: under the bridge lock (not LOCK_FREE_OPERATIONS).

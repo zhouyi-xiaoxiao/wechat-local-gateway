@@ -110,7 +110,7 @@ class Profile:
                      "alias TEXT, remark TEXT, nick_name TEXT)")
         conn.executemany("INSERT INTO contact VALUES(?,?,?,?,?,?)", [
             (1, ME, 1, "me", "", "示例用户"),
-            (2, "wxid_peer", 1, "peeralias", "家人甲", "Yuaan"),
+            (2, "wxid_peer", 1, "peeralias", "家人甲", "Casey"),
             (3, "wxid_bob", 3, "", "", "Bob"),
             (4, "wxid_carol", 1, "", "卡罗", "Carol"),
             (5, "123@chatroom", 2, "", "", "Work group"),
@@ -440,7 +440,10 @@ class IncrementalTests(Base):
 
     def test_recall_of_recent_row_is_updated(self):
         self.build()
-        self.profile.add("message\\message_0.db", "wxid_peer", 1, 8, NOW - 60, "这条马上撤回")
+        # Only rows from the last HOT_WINDOW_SECONDS are read again, so this one
+        # is dated from now: NOW is when the file was loaded, which can be longer
+        # ago than that in a slow full run.
+        self.profile.add("message\\message_0.db", "wxid_peer", 1, 8, int(time.time()) - 60, "这条马上撤回")
         ax.index_step(self.db, {})
         self.assertEqual(self.q(q="马上撤回")["totalMatches"], 1)
         self.profile.execute("message\\message_0.db",
@@ -525,7 +528,7 @@ class FallbackAndHookTests(Base):
         self.assertEqual(before["engine"], "legacy-scan")
         indexer.start()
         try:
-            deadline = time.time() + 20
+            deadline = time.time() + 300
             while time.time() < deadline and not indexer.status()["ready"]:
                 time.sleep(0.1)
             self.assertTrue(indexer.status()["ready"])
@@ -537,7 +540,7 @@ class FallbackAndHookTests(Base):
             self.assertTrue(status["indexer"]["running"])
             self.assertGreaterEqual(status["indexer"]["steps"], 1)
             self.assertIn("search", indexer.capabilities())
-            deadline = time.time() + 10
+            deadline = time.time() + 300
             while time.time() < deadline and not indexer.status().get("optimizedAt"):
                 time.sleep(0.1)
             self.assertIsNotNone(indexer.status()["optimizedAt"])  # once, outside the worker
@@ -558,7 +561,10 @@ class FallbackAndHookTests(Base):
 
         indexer = ax.SearchIndexer(None, {}, run_worker=failing, state_dir=self.home / "state")
         indexer.start()
-        time.sleep(0.3)
+        deadline = time.time() + 300
+        while time.time() < deadline and not indexer.status()["indexer"]["failures"]:
+            time.sleep(0.05)
+        time.sleep(0.3)  # backing off: no second attempt right away
         indexer.stop()
         status = indexer.status()
         self.assertEqual(status["indexer"]["failures"], 1)

@@ -113,7 +113,7 @@ WRITE_PATHS = {
     "/v1/contacts/phone": ("phone", "username"),
     "/v1/labels": ("labelCreate", None),
     "/v1/groups": ("groupCreate", None),
-    # target = the card's chat (merrycat) / the group id; the card and member
+    # target = the card's chat / the group id; the card and member
     # objects live in agentx_social's own ledger (state/social-ops.sqlite3).
     "/v1/contacts/friend-requests": ("friendAdd", None),
     "/v1/groups/invite": ("groupInvite", "groupId"),

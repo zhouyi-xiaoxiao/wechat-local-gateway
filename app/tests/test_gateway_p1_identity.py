@@ -448,7 +448,7 @@ class WaveOneValueErrorTests(P1Base):
                     f"http://127.0.0.1:{server.server_address[1]}/v1/groups/members?groupId={group}",
                     headers={"Authorization": "Bearer " + "r" * 40})
                 try:
-                    with urllib.request.urlopen(request, timeout=10) as response:
+                    with urllib.request.urlopen(request, timeout=300) as response:
                         return response.status, json.loads(response.read())
                 except urllib.error.HTTPError as exc:
                     return exc.code, json.loads(exc.read())

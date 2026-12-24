@@ -28,7 +28,9 @@ to the owner's own ``filehelper``:
 
 Results go to ``state/selftest.json`` (contract schema 1).  A build whose file
 round trip passed is added to ``native-files/state/uia-verified-builds.json``
-(images false).  ``state/WRITES_PAUSED`` skips both writes (status ``skip``).
+(images false).  Both writes are skipped (status ``skip``) while
+``allowLegacyUiWrites`` in ``config.json`` is not ``true`` or
+``state/WRITES_PAUSED`` exists.
 A one-line summary is pushed to filehelper only when ``overall`` or the build
 changed compared with what was last pushed (``lastPushed``), and never after an
 unsafe UI state, without a confirmed owner account or without an attached UI.
@@ -77,6 +79,7 @@ LOG_PATH = STATE_DIR / "selftest.log"
 BUILD_STATE_PATH = STATE_DIR / "weixin-build.json"
 WRITES_PAUSED_PATH = STATE_DIR / "WRITES_PAUSED"
 API_KEY_PATH = RUNTIME_HOME / "api-key.txt"
+GATEWAY_CONFIG_PATH = RUNTIME_HOME / "config.json"
 UPLOAD_ROOT = RUNTIME_HOME / "native-files" / "uploads"
 SELFTEST_UPLOAD_DIR = UPLOAD_ROOT / "selftest"
 ALLOWLIST_PATH = RUNTIME_HOME / "native-files" / "state" / "uia-verified-builds.json"
@@ -108,7 +111,7 @@ DEADLINE_MARK = "run deadline reached"
 UNTOUCHED_STAGES = frozenset({"bridge_lock", "validation", "worker_start", "not_available", "run_deadline"})
 # Kinds of skipped writes that are retried (same build, not yet allowlisted)
 # as soon as writes are possible again.
-RETRY_WRITE_KINDS = frozenset({"paused", "no_writes"})
+RETRY_WRITE_KINDS = frozenset({"paused", "no_writes", "switch_off"})
 KEY_RE = re.compile(r"[A-Za-z0-9._:-]{16,200}")
 BUILD_RE = re.compile(r"\d+(?:\.\d+){3}")
 
@@ -425,6 +428,18 @@ def writes_paused() -> str | None:
     return "writes paused: " + reason
 
 
+def ui_writes_off() -> str | None:
+    """Why the master write switch forbids the two writes, or None when it is on.
+
+    The file round trip calls the bridge directly, so the gateway cannot refuse
+    it.  Same rule as gateway.py: only JSON true opens the switch.
+    """
+    config = read_json(GATEWAY_CONFIG_PATH)
+    if isinstance(config, dict) and config.get("allowLegacyUiWrites") is True:
+        return None
+    return "UI writes are off (allowLegacyUiWrites is not true in config.json)"
+
+
 # --------------------------------------------------------------------------
 # small IO helpers
 # --------------------------------------------------------------------------
@@ -452,12 +467,22 @@ def load_config(path: Path | None = None) -> dict:
                 config["safeTargets"].update({k: v for k, v in value.items() if k in config["safeTargets"]})
             elif key in config:
                 config[key] = value
-    # Never let a config file redirect the HTTP client off the loopback gateway
-    # or swap the owner identity used as the write gate.
+    # Never let this file redirect the HTTP client off the loopback gateway or
+    # swap the owner identity used as the write gate: that is the gateway's own
+    # ownerWxid (config.json).
     if not str(config.get("gatewayUrl") or "").startswith("http://127.0.0.1:"):
         config["gatewayUrl"] = GATEWAY_URL
-    config["ownerWxid"] = OWNER_WXID
+    config["ownerWxid"] = gateway_owner_wxid()
     return config
+
+
+def gateway_owner_wxid() -> str:
+    """``ownerWxid`` as agentx_admin reads it: top level first, then ``agentxAdmin``."""
+    config = read_json(GATEWAY_CONFIG_PATH)
+    config = config if isinstance(config, dict) else {}
+    admin = config.get("agentxAdmin")
+    admin = admin if isinstance(admin, dict) else {}
+    return str(config.get("ownerWxid") or admin.get("ownerWxid") or OWNER_WXID)
 
 
 def read_weixin_build() -> str | None:
@@ -937,7 +962,8 @@ class SelfTest:
         allowlisted = (build in allow["builds"]) if (allow and build) else None
         run_full, trigger, reason = decide_full(
             now, build, previous, force, prev_attempt,
-            writes_possible=not self.no_writes and writes_paused() is None, allowlisted=allowlisted)
+            writes_possible=not self.no_writes and not ui_writes_off() and writes_paused() is None,
+            allowlisted=allowlisted)
         ready, ready_detail = ui_ready(probe)
         decision = "idle"
         if run_full and not ready and not force:
@@ -1295,9 +1321,12 @@ class SelfTest:
 
             # ---- the two real writes (owner's filehelper only) ------------
             paused = writes_paused()
+            switch_off = ui_writes_off()
             skip_reason = None
             if self.no_writes:
                 skip_kind, skip_reason = "no_writes", "writes disabled (--no-writes)"
+            elif switch_off:
+                skip_kind, skip_reason = "switch_off", switch_off
             elif paused:
                 skip_kind, skip_reason = "paused", paused
             elif unsafe:
@@ -1498,6 +1527,9 @@ class SelfTest:
     def _push_summary(self, state: dict, baseline: dict | None, run_id: str) -> dict:
         if not self.config.get("pushSummary", True) or self.no_writes:
             return {"pushed": False, "reason": "disabled"}
+        switch_off = ui_writes_off()
+        if switch_off:
+            return {"pushed": False, "reason": switch_off}
         paused = writes_paused()
         # A marked-read notice still goes out while paused (the gateway lets
         # filehelper text through WRITES_PAUSED); a plain summary does not.

@@ -1366,11 +1366,9 @@ class GatewayState:
         self._probe_downgrades = 0
         self.send_lock = threading.Lock()
         self.group_lock = threading.Lock()
-        # Legacy UI writes are disabled. Future writes must use the
-        # authenticated protocol860 background provider.
-        self.allow_legacy_ui_writes = bool(
-            config.get("allowLegacyUiWrites", False)
-        )
+        # Master write switch: off unless config.json says JSON true, so a
+        # quoted "false" can never open it.  Every write route checks it.
+        self.allow_legacy_ui_writes = config.get("allowLegacyUiWrites") is True
         self.send_in_progress = threading.Event()
         self.group_in_progress = threading.Event()
         self.agentx_lock = threading.Lock()
@@ -3313,6 +3311,11 @@ class GatewayState:
         with self.group_lock:
             self.group_in_progress.set()
             try:
+                if not self.allow_legacy_ui_writes:
+                    raise BridgeWorkerError(
+                        "Native UI writes are disabled (allowLegacyUiWrites=false)",
+                        details={"stage": "backend_gate", "dispatchAttempted": False},
+                    )
                 self._require_connected()
                 with self.worker_priority("ui"):
                     result = self._worker(
@@ -3408,6 +3411,8 @@ def load_or_create_config() -> tuple[dict, str]:
         raise ValueError("Gateway bind address must remain 127.0.0.1")
     if not isinstance(config.get("keepWeixinRunning"), bool):
         raise ValueError("keepWeixinRunning must be a boolean")
+    if not isinstance(config.get("allowLegacyUiWrites", False), bool):
+        raise ValueError("allowLegacyUiWrites must be JSON true or false, without quotes")
     bounded_int(config.get("monitorIntervalSeconds"), 15, 10, 300)
     if Path(str(config.get("weixinExecutable"))).resolve() != DEFAULT_WEIXIN_EXE.resolve():
         raise ValueError("weixinExecutable must remain the installed Weixin path")
@@ -3438,7 +3443,6 @@ INDEX_HTML = r"""<!doctype html>
 <body><main><h1>微信自动化网关</h1><p class="sub">直接读取本机 xwechat_files profile，并支持经确认后发送消息。</p>
   <section class="card"><div id="state" class="state"><span class="dot"></span><span>正在启动…</span></div><p id="hint">正在检查微信 4.x profile。</p><button id="refresh" type="button">打开新版微信</button></section>
 <section class="card"><strong>扫码步骤</strong><ol><li>二维码显示在桌面“微信”原生窗口。</li><li>手机微信扫一扫并确认登录。</li><li>首次同步生成 xwechat_files 后，此页显示“已连接”。</li><li>读取联系人、会话和历史，再启用经确认的发送工具。</li></ol></section>
-<section class="card"><strong>WhatsApp</strong><p>现有网关已在 <code>127.0.0.1:3210</code> 运行；已连接时不显示二维码。</p></section>
 <script>
 const state=document.querySelector('#state'),qr=document.querySelector('#qr'),hint=document.querySelector('#hint'),refresh=document.querySelector('#refresh');
 async function tick(){try{const s=await fetch('/v1/status',{cache:'no-store'}).then(r=>r.json());state.className='state '+(s.connection==='connected'?'connected':s.connection==='error'?'error':'');state.lastChild.textContent={connected:'Profile 已连接',awaiting_scan:'等待原生微信扫码',launching_wechat:'正在打开微信',starting:'正在启动',error:'启动失败'}[s.connection]||s.connection;refresh.style.display=s.connection==='connected'?'none':'block';hint.textContent=s.connection==='connected'?'本机 profile 读写网关已就绪。':(s.lastError||'请在桌面微信窗口扫码并在手机确认。');}catch(e){state.className='state error';state.lastChild.textContent='网关未响应';hint.textContent=String(e)}}
@@ -3926,7 +3930,7 @@ class Handler(BaseHTTPRequestHandler):
                 key,
                 str(body.get("confirmation") or ""),
             )
-            return 200, result, None
+            return (503 if result.get("status") == "failed_retryable" else 200), result, None
         return 404, {"error": "Not found"}, None
 
     def do_POST(self):
