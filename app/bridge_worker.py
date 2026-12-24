@@ -2416,8 +2416,12 @@ def _names_other_chats_use(db, conn, username: str, names) -> tuple[set[str], se
     shown = {name for name, displayed, user in hits if displayed and user not in windowless}
     listed = [name for name in names if GROUP_TITLE_SEPARATOR in name]
     if listed:
-        self_username = db.get_self_info().get("username")
-        shown |= {name for name in listed if _titles_unnamed_group(conn, name, self_username)}
+        try:
+            self_username = db.get_self_info().get("username")
+        except Exception:  # without it no group title can be worked out: every one may match
+            shown |= set(listed)
+        else:
+            shown |= {name for name in listed if _titles_unnamed_group(conn, name, self_username)}
     hidden = {name for name, displayed, user in hits if not displayed and user not in windowless}
     return shown, hidden
 

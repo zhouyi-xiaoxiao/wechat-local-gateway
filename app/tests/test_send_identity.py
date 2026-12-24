@@ -356,6 +356,11 @@ class PersonalSendTests(SendIdentityCase):
         unreadable._open = without_members
         with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
             bridge.resolve_send_target(unreadable, "wxid_a")
+        # So does not knowing which member is you.
+        unknown_self = self.profile(people)
+        unknown_self.get_self_info = mock.Mock(side_effect=RuntimeError("no account"))
+        with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
+            bridge.resolve_send_target(unknown_self, "wxid_a")
         # The group has a name of its own, or other members: the title is free again.
         named = self.profile(people + [(room, "", "周末爬山", "", GROUP)], members={room: members})
         other = self.profile(people + [(room, "", "", "", GROUP)], members={room: ["wxid_me", "wxid_l", "wxid_a"]})
