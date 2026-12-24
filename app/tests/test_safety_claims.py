@@ -285,13 +285,17 @@ class MasterSwitchTests(SafetyCase):
 
 class OwnerAccountTests(SafetyCase):
     def test_writes_need_the_logged_in_account_to_be_the_configured_one(self):
-        body, operation = WRITES["/v1/contacts/remark"]
-        for owner, expected in (("", 423), ("wxid_somebody_else", 423), ("wxid_myself", 200)):
-            with self.subTest(ownerWxid=owner):
-                self.serve({"allowLegacyUiWrites": True, "ownerWxid": owner})
-                self.app.account = "wxid_myself"
-                status, _, _, ops = self.call("/v1/contacts/remark", body)
-                self.assertEqual((status, ops), (expected, [operation] if expected == 200 else []))
+        self.allow_social()
+        for owner, allowed in (("", False), ("wxid_somebody_else", False), ("wxid_myself", True)):
+            self.serve({"allowLegacyUiWrites": True, "ownerWxid": owner,
+                        "agentxAdmin": {"contactMinIntervalSeconds": 0}})
+            self.app.account = "wxid_myself"
+            for path, (body, operation) in WRITES.items():
+                with self.subTest(ownerWxid=owner, path=path):
+                    status, payload, _, ops = self.call(path, body)
+                    self.assertEqual(status, 200 if allowed else 423, payload)
+                    self.assertEqual(operation in ops, allowed)
+                    self.assertEqual(bool(ops), allowed)
 
 
 class ReadOnlyKeyTests(SafetyCase):

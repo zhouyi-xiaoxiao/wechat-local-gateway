@@ -42,7 +42,7 @@
 | 只读密钥不能写 | 用只读密钥调写接口返回 403 | `ReadOnlyKeyTests` |
 | 每日上限 | 到了上限返回 429，并告诉你多久以后再试；上限不能设成 0 或负数来取消 | `DailyLimitTests` |
 | 随时能全停 | `POST /v1/admin/writes`，正文 `{"paused": true, "reason": "…"}`（读写密钥）：所有写接口返回 423，直到你恢复（`"paused": false`）；发给自己“文件传输助手”的文字不受影响 | `PauseTests` |
-| 不发给重名的人 | 发送前核对打开的是不是对方的聊天。标题也可能是别人的（重名、昵称相同）时，重新从会话列表或搜索里点进去；还分不清就不发 | `app/tests/test_send_identity.py` |
+| 不发给重名的人 | 发送前核对打开的是不是对方的聊天。标题也可能是别人的（重名、昵称相同）时，重新从会话列表或搜索里点进去；还分不清就不发。有一种情况防不住，见“已知限制” | `app/tests/test_send_identity.py` |
 
 这些测试用的是假的微信窗口和假数据库，没有拿真微信逐条验证。
 
@@ -118,7 +118,7 @@ npm ci
 .\.venv\Scripts\python.exe app\selftest.py --no-writes
 ```
 
-自检需要微信已登录。它会读一遍数据，再在微信窗口里把各个写入界面打开、取消，不改任何东西。不加 `--no-writes` 时，还会往**你自己的“文件传输助手”**发一条文字（经网关，所以网关要在跑）和一个小文件；`allowLegacyUiWrites` 没打开时会跳过这两步。
+自检需要微信已登录。它会读一遍数据，再在微信窗口里把各个写入界面打开、取消，不改任何东西。不加 `--no-writes` 时，还会往**你自己的“文件传输助手”**发一条文字（经网关，所以网关要在跑）和一个小文件，结果或微信版本和上次不同时再发一条结果摘要；`allowLegacyUiWrites` 没打开时都不发。
 
 ## 测试
 
@@ -127,7 +127,7 @@ npm ci
 ```shell
 python -m pip install -r requirements-test.txt
 cd app
-python -m unittest discover -s tests      # 725 条
+python -m unittest discover -s tests      # 728 条
 npm ci
 node tests/test-mcp-behavior.mjs          # MCP 服务器，9 个场景
 cd ..
@@ -140,6 +140,7 @@ python -m unittest discover -s tests      # 自检程序，126 条
 
 - 只支持 Windows 桌面版微信；网页版、Mac 版、手机端都不支持。
 - 写入依赖界面自动化：执行时微信窗口会被切换，界面布局变化可能让个别操作失败（网关会返回明确原因，不会伪造“已发送”）。
+- 有人把昵称改成“文件传输助手”，他的聊天正开着，微信又没接住切换聊天的那次点击：这三件事同时发生时，发给自己“文件传输助手”的消息会进他的聊天。
 - 不支持发送文件 / 图片；附件只能读取本机已下载的文件。
 - 历史只限本机数据库里同步过的部分，不等于云端完整记录。
 
@@ -151,7 +152,7 @@ python -m unittest discover -s tests      # 自检程序，126 条
 
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 
-Writes are off after installation. To turn them on, set `allowLegacyUiWrites` to `true` and put your own account id (`username` from `GET /v1/self`) in `ownerWxid`. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Before a send it checks that the open chat is the requested one, and refuses when another chat could have the same title. The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
+Writes are off after installation. To turn them on, set `allowLegacyUiWrites` to `true` and put your own account id (`username` from `GET /v1/self`) in `ownerWxid`. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (one exception, about File Transfer, is listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
 
 Tests need neither WeChat nor Windows: `python -m pip install -r requirements-test.txt`, then `python -m unittest discover -s tests` in `app` and again in the repository root. GitHub Actions runs them on Windows and Ubuntu.
 

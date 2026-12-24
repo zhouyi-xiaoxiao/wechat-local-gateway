@@ -2357,13 +2357,39 @@ def _usernames_with_session(db, usernames) -> set[str] | None:
     return found
 
 
+def _titles_unnamed_group(db, conn, name: str) -> bool:
+    """True when a group without a name of its own is titled ``name`` (unreadable = True).
+
+    Weixin titles such a group with its other members' names joined by 、, and
+    somebody may have the same text as remark or nickname.
+    """
+    wanted = [sorted(_group_title_parts(form)) for form in _name_forms(name) if GROUP_TITLE_SEPARATOR in form]
+    if not wanted:
+        return False
+    try:
+        self_username = db.get_self_info().get("username")
+        rooms = {}
+        for room_id, member, remark, nickname in conn.execute(
+            "SELECT m.room_id, c.username, c.remark, c.nick_name FROM chatroom_member m "
+            "JOIN contact c ON c.id=m.member_id JOIN chat_room r ON r.id=m.room_id "
+            "LEFT JOIN contact g ON g.username=r.username "
+            "WHERE COALESCE(NULLIF(g.remark,''),g.nick_name,'')=''"
+        ):
+            if member != self_username:
+                rooms.setdefault(room_id, []).append(_norm_name(remark or nickname or member))
+        return any(sorted(members) in wanted for members in rooms.values())
+    except Exception:
+        return True
+
+
 def _names_other_chats_use(db, conn, username: str, names) -> tuple[set[str], set[str]]:
     """Which of ``names`` another chat could be titled with: (shown, hidden).
 
     Right before a send the title of the open chat is the only proof of who it
     is, so a name counts as proof only while no other chat can carry it.  Names
     are compared the way titles are (_name_forms).  ``shown``: another contact or
-    group is displayed under the name.  ``hidden``: somebody displayed under a
+    group is displayed under the name (a group without a name of its own shows
+    its members' names).  ``hidden``: somebody displayed under a
     remark has it as nickname or 微信号, which a chat input may show instead.
     Group members who are not friends (local_type 3) and have no session have no
     chat window and do not count; if that cannot be read, everybody counts.
@@ -2387,6 +2413,7 @@ def _names_other_chats_use(db, conn, username: str, names) -> tuple[set[str], se
     sessions = _usernames_with_session(db, strangers) if strangers else set()
     windowless = set() if sessions is None else strangers - sessions
     shown = {name for name, displayed, user in hits if displayed and user not in windowless}
+    shown |= {name for name in names if _titles_unnamed_group(db, conn, name)}
     hidden = {name for name, displayed, user in hits if not displayed and user not in windowless}
     return shown, hidden
 
@@ -2804,6 +2831,8 @@ def resolve_send_target(db, receiver: str, *, allow_id_search: bool = False) -> 
         if row:
             display = db.get_nickname(receiver)
             if display and display != receiver:
+                if _display_name_clash(db, receiver, display):
+                    raise ValueError("Another chat may have the receiver's name; refusing an ambiguous UI send")
                 return {
                     "query": display, "expectedName": display,
                     "alwaysSearch": True,

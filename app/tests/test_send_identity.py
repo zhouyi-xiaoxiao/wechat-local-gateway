@@ -15,7 +15,7 @@ import tempfile
 import time
 import types
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from unittest import mock
 
 _LIVE_HOME = pathlib.Path(__file__).resolve().parents[2]
@@ -177,8 +177,8 @@ class FakeWeixin:
                     AutomationId=prefix + name, opens=username)
         return results
 
-    def send(self, db, receiver, text="hello"):
-        target = bridge.resolve_send_target(db, receiver)
+    @contextmanager
+    def patched(self):
         win32gui = types.ModuleType("win32gui")
         win32gui.GetForegroundWindow = lambda: 0
         uia_driver = types.ModuleType("wechatauto.uia_driver")
@@ -194,12 +194,18 @@ class FakeWeixin:
                 mock.patch.object(bridge, "_restore_foreground"),
             ):
                 stack.enter_context(patcher)
+            yield
+
+    def send(self, db, receiver, text="hello"):
+        target = bridge.resolve_send_target(db, receiver)
+        with self.patched():
             return bridge.background_send_text(target, text)
 
 
 class SendIdentityCase(unittest.TestCase):
-    def profile(self, contacts, sessions=(), *, session_db=True):
-        """A fake decrypted profile; contacts: (username, 微信号, nickname, remark, local_type)."""
+    def profile(self, contacts, sessions=(), *, session_db=True, members=None):
+        """A fake decrypted profile; contacts: (username, 微信号, nickname, remark, local_type);
+        members: {group: [usernames]}."""
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         paths = {"contact/contact.db": os.path.join(tmp.name, "contact.db"),
@@ -213,6 +219,9 @@ class SendIdentityCase(unittest.TestCase):
             "INSERT INTO contact(username, alias, nick_name, remark, local_type) VALUES(?,?,?,?,?)", contacts)
         rooms = [row[0] for row in contacts if row[0].endswith("@chatroom")]
         conn.executemany("INSERT INTO chat_room VALUES(?,?)", list(enumerate(rooms, 1)))
+        ids = {row[0]: index for index, row in enumerate(contacts, 1)}
+        conn.executemany("INSERT INTO chatroom_member VALUES(?,?)", [
+            (rooms.index(room) + 1, ids[user]) for room, users in (members or {}).items() for user in users])
         conn.commit()
         conn.close()
         conn = sqlite3.connect(paths["session/session.db"])
@@ -311,6 +320,54 @@ class PersonalSendTests(SendIdentityCase):
                         opened="900001@chatroom")
         ui.send(db, "wxid_a")
         self.assertEqual(ui.sent, [("wxid_a", "hello")])
+
+    def test_name_that_reads_like_an_unnamed_group_is_refused(self):
+        """A group nobody named is titled with its members' names: 「张三、李四」."""
+        people = [("wxid_a", "", "张三、李四", "", FRIEND), ("wxid_z", "", "张三", "", FRIEND),
+                  ("wxid_l", "", "L", "李四", FRIEND), ("wxid_me", "", "Me", "", FRIEND)]
+        room, members = "900003@chatroom", ["wxid_me", "wxid_l", "wxid_z"]
+        chats = {"wxid_a": ("张三、李四", "张三、李四"), room: ("张三、李四", "张三、李四")}
+        ui = FakeWeixin(chats, opened=room)
+        with self.assertRaisesRegex(ValueError, "no unique searchable alias"):
+            ui.send(self.profile(people + [(room, "", "", "", GROUP)], members={room: members}), "wxid_a")
+        self.assertEqual((ui.sent, ui.clicked), ([], []))
+        # The group has a name of its own, or other members: the title is free again.
+        named = self.profile(people + [(room, "", "周末爬山", "", GROUP)], members={room: members})
+        other = self.profile(people + [(room, "", "", "", GROUP)], members={room: ["wxid_me", "wxid_l", "wxid_a"]})
+        for db in (named, other):
+            ui = FakeWeixin({"wxid_a": chats["wxid_a"], room: ("周末爬山", "周末爬山")}, opened=room)
+            ui.send(db, "wxid_a")
+            self.assertEqual(ui.sent, [("wxid_a", "hello")])
+
+    def test_receiver_known_only_from_the_session_list_must_not_share_its_name(self):
+        """No contact row: the name comes from the session, and search would list the friend."""
+        for nickname, remark, refused in (("小张", "", True), ("小张", "李四（客户）", True), ("小王", "", False)):
+            with self.subTest(nickname=nickname, remark=remark):
+                db = self.profile([("wxid_b", "", nickname, remark, FRIEND)], sessions=["wxid_a"])
+                db.get_nickname = lambda username: "小张"
+                ui = FakeWeixin({"wxid_a": ("小张", "小张"), "wxid_b": (remark or nickname, nickname)},
+                                opened="wxid_b", search={"小张": [("小张", "wxid_b" if refused else "wxid_a")]})
+                if refused:
+                    with self.assertRaisesRegex(ValueError, "Another chat may have the receiver's name"):
+                        ui.send(db, "wxid_a")
+                    self.assertEqual((ui.sent, ui.clicked), ([], []))
+                else:
+                    ui.send(db, "wxid_a")
+                    self.assertEqual(ui.sent, [("wxid_a", "hello")])
+
+    def test_files_leave_a_same_named_chat_first_too(self):
+        db = self.profile([("wxid_a", "", "小张", "", FRIEND), ("wxid_b", "", "小张", "李四（客户）", FRIEND)])
+        target = bridge.resolve_send_target(db, "wxid_a")
+        ui = FakeWeixin({"wxid_a": ("小张", "小张"), "wxid_b": ("李四（客户）", "小张")}, opened="wxid_b",
+                        ignored=["wxid_a"])
+        with ui.patched(), mock.patch.dict(sys.modules, {"win32con": types.ModuleType("win32con")}), \
+                mock.patch.object(bridge, "_window_pid", return_value=1), \
+                mock.patch.object(bridge, "_clear_own_stale_dialogs", return_value=[]), \
+                mock.patch.object(bridge, "_weixin_dialogs", return_value=[]):
+            with self.assertRaisesRegex(bridge.SendOperationError, "did not open the exact requested") as caught:
+                bridge.background_send_file(target, "report.txt")
+        self.assertEqual((caught.exception.stage, caught.exception.dispatch_attempted), ("navigate", False))
+        self.assertEqual(ui.clicked, ["filehelper", "wxid_a"])
 
     def test_search_fallbacks_only_ever_open_a_row_that_shows_the_display_name(self):
         """2026-12-01: sends may also search by nickname; that must not widen who is clicked."""

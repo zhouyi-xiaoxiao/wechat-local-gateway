@@ -522,6 +522,12 @@ class Wave2BridgeTests(unittest.TestCase):
         with self.assertRaises(bridge.SendOperationError) as caught:
             bridge.agentx_ui_write(None, "agentx_mute", {"chatId": "1@chatroom", "muted": True})
         self.assertEqual((caught.exception.stage, caught.exception.dispatch_attempted), ("writes_paused", False))
+        with mock.patch.object(bridge, "database", return_value=object()), \
+                mock.patch.object(bridge, "background_create_group") as create, \
+                self.assertRaises(bridge.SendOperationError) as caught:
+            bridge.execute("create_group", {"members": [{"username": "wxid_a"}]})
+        self.assertEqual((caught.exception.stage, caught.exception.dispatch_attempted), ("writes_paused", False))
+        create.assert_not_called()
 
     def test_result_line_escapes_unicode_line_separators(self):
         out = io.StringIO()
