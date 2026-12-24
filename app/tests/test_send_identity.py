@@ -326,7 +326,6 @@ class PersonalSendTests(SendIdentityCase):
         self.assertEqual((ui.sent, ui.clicked), ([], []))
         self.assertEqual(ui.search_box.typed, ["abc", "Oops", ""])  # no name is left in the search box
 
-
     def test_somebody_with_that_nickname_is_not_taken_for_the_file_transfer_assistant(self):
         """Anybody can take 「文件传输助手」 as a nickname; notes to yourself must not reach them."""
         for nickname, remark in ((FILE_TRANSFER, "李四（客户）"), (FILE_TRANSFER + " ", "")):

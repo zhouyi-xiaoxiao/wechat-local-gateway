@@ -736,7 +736,7 @@ class TestCommandMatch(unittest.TestCase):
         self.assertTrue(ok["ok"])
         self.assertTrue(sui.match_command("groupInvite", self.INVITE, f"/拉群 {STUDY_GROUP} 王六 示例服务号")["ok"])
         for text in ("/拉群 示例学习群 王六", "/拉群 示例学习群 王六 示例服务号 孙七", "/拉群 示例 王六 示例服务号",
-                     "/拉群 示例学习群 卜 示例服务号", "/拉群 示例学习群 王六 王六 示例服务号"):
+                     "/拉群 示例学习群 王 示例服务号", "/拉群 示例学习群 王六 王六 示例服务号"):
             self.assertFalse(sui.match_command("groupInvite", self.INVITE, text)["ok"], text)
 
 

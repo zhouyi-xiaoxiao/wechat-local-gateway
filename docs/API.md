@@ -10,7 +10,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 - `profile_cached`：Weixin 进程仍在运行，但当前原生聊天窗口不可用；profile 读取继续可用，所有写入会安全拒绝并返回明确原因。
 - `awaiting_scan` / `error`：读取和写入都不宣称可用。
 
-当前 V04 协议后端的纯 headless 写入仍需一次单独的协议授权和账户绑定；在此之前网关不会绕过微信登录，也不会伪造“已发送”。
+所有写入都要通过已登录的微信窗口完成。网关不会绕过微信登录，也不会伪造“已发送”。
 
 ## REST API
 
@@ -59,7 +59,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 ## 微信助理 wave 2（2026-10-28）
 
-模块：`agentx_admin.py`（GW1/2/9/11/12/13/19）、`agentx_events.py`（GW3/4/5/6/16）、`agentx_contacts.py`（GW7/8/14/18）、`agentx_search.py`（GW15）、`agentx_ui.py`（GW17/20/21/23/24）。`bridge_worker.execute()` 按操作名转发，模块缺失只影响自己的接口。
+模块：`agentx_admin.py`、`agentx_events.py`、`agentx_contacts.py`、`agentx_search.py`、`agentx_ui.py`。`bridge_worker.execute()` 按操作名转发，模块缺失只影响自己的接口。
 
 **写入闸（所有改微信的 POST）**：`/v1/messages/text`、`/v1/groups`、`/v1/sessions/pin`、`/v1/contacts/remark`、`/v1/contacts/labels`、`/v1/contacts/phone`（别名 `/phones`）、`/v1/labels`、`/v1/sessions/mute`、`/v1/messages/text-at` 一律：完整 key → 参数校验（400，不占额度）→ 同 key 不同内容 409 → `agentx_admin` 闸 → 执行 → 写账本。闸的结果：写入暂停，或者登录账号不是 `config.json` 里的 `ownerWxid`（没填也算）423；超额/限速 429 + `Retry-After`；缺 `Idempotency-Key` 400。`agentx_admin` 加载失败时所有写接口 503（fail closed）。`bridge_worker` 在界面写和发消息前再查一次 `state\WRITES_PAUSED`。
 
@@ -75,7 +75,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 **只由用户命令触发**：`/v1/sessions/mute` 与 `/v1/messages/text-at` 必须带 `confirmation:"USER_COMMAND"`（否则 400）；mute 另需 `userCommandSeq`（触发它的命令编号）。两者都不进 `/v1/jobs` 队列。text-at 未经现场验证，界面模块默认 503（`acceptUnverifiedUi:true` 才执行）。
 
-**标签白名单（D21）**：`/v1/contacts/labels {username, add[], remove[], expectedLabels?, allowExisting?}` 只放行托管标签 id（`state\agentx-managed-labels.json` + 配置 `agentxLabels.managedIds`，原有 12 个标签 id 1–12 永不托管）；碰非托管标签返回 403，除非直接请求带 `allowExisting:true`（完整 key；队列任务一律不认）。`POST /v1/labels {name, viaUsername}` 新建成功后自动登记为托管。`GET /v1/labels/managed` 查看。
+**标签白名单**：`/v1/contacts/labels {username, add[], remove[], expectedLabels?, allowExisting?}` 只放行托管标签 id（`state\agentx-managed-labels.json` + 配置 `agentxLabels.managedIds`，原有 12 个标签 id 1–12 永不托管）；碰非托管标签返回 403，除非直接请求带 `allowExisting:true`（完整 key；队列任务一律不认）。`POST /v1/labels {name, viaUsername}` 新建成功后自动登记为托管。`GET /v1/labels/managed` 查看。
 
 只读（读 key）：
 
@@ -95,7 +95,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 **语义修正**：群免打扰 = `contact.chat_room_notify == 0`（实测切换验证），个人免打扰 = `flag & 0x200`；wave 1 的 `agentx_reads` 把群的情况写反了，`/v1/people`、`/v1/pins`、`/v1/unreplied` 的 `muted` 从 wave 2 起按新口径。联系人变更账本为此重建基线（旧账本留作 `ledger.sqlite3.pre-wave2-20261027`）。
 
-**GW9**：bridge 自带回读约 8 秒；没找到时网关再用 `agentx_send_readback` 按 hash 找约 7 秒（`sendReadbackExtraSeconds`），找到才算 verified，响应顶层给 `seq/localId/serverId/messageTime/messageShard`。
+**发送后的回读**：bridge 自带回读约 8 秒；没找到时网关再用 `agentx_send_readback` 按 hash 找约 7 秒（`sendReadbackExtraSeconds`），找到才算 verified，响应顶层给 `seq/localId/serverId/messageTime/messageShard`。
 
 
 
