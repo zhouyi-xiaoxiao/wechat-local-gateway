@@ -1,0 +1,5 @@
+# What the tests need. They use fake databases and a fake Weixin window, so
+# neither Weixin nor wechatauto-replica has to be installed.
+psutil>=5.9.0
+zstandard==0.25.0
+tzdata; sys_platform == "win32"
