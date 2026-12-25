@@ -243,8 +243,11 @@ class Wave2GatewayTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "agentx_send_at")
         self.assertEqual(self.calls[-1][2], 180)
         self.assertFalse(state.send_in_progress.is_set())
-        quota = state.admin.quota_state()
-        self.assertEqual(quota["send"]["used"], 0)  # refunded: nothing was dispatched
+        # The slot is given back just after the response is written: wait for that, not for a fixed time.
+        deadline = time.monotonic() + 60
+        while state.admin.quota_state()["send"]["used"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(state.admin.quota_state()["send"]["used"], 0)  # refunded: nothing was dispatched
         for n in range(20):
             k = f"fill-quota-key-{n:04d}"
             state.admin.gate("send", f"wxid_q{n}", k, {"text": "x"})
