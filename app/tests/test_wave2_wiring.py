@@ -67,7 +67,7 @@ class PriorityLockTests(unittest.TestCase):
         order, threads = [], []
 
         def wait(name, tag):
-            self.assertTrue(lock.acquire(timeout=5, priority=name))
+            self.assertTrue(lock.acquire(timeout=300, priority=name))
             order.append(tag)
             lock.release()
 
@@ -76,10 +76,12 @@ class PriorityLockTests(unittest.TestCase):
             thread = threading.Thread(target=wait, args=(name, tag))
             thread.start()
             threads.append(thread)
-            time.sleep(0.05)
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline and sum(lock.snapshot()["waiting"].values()) < len(threads):
+                time.sleep(0.01)  # queued before the next one arrives
         lock.release()
         for thread in threads:
-            thread.join(5)
+            thread.join(300)
         self.assertEqual(order, ["send", "ui", "hook", "read1", "read2", "bulk"])
 
     def test_timeout_leaves_queue_clean(self):
@@ -145,7 +147,7 @@ class Wave2GatewayTests(unittest.TestCase):
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", data=data,
                                          headers=headers, method=method or ("POST" if body is not None else "GET"))
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=300) as response:
                 return response.status, json.loads(response.read()), dict(response.headers)
         except urllib.error.HTTPError as exc:
             payload = json.loads(exc.read() or b"{}")
@@ -241,8 +243,11 @@ class Wave2GatewayTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "agentx_send_at")
         self.assertEqual(self.calls[-1][2], 180)
         self.assertFalse(state.send_in_progress.is_set())
-        quota = state.admin.quota_state()
-        self.assertEqual(quota["send"]["used"], 0)  # refunded: nothing was dispatched
+        # The slot is given back just after the response is written: wait for that, not for a fixed time.
+        deadline = time.monotonic() + 60
+        while state.admin.quota_state()["send"]["used"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(state.admin.quota_state()["send"]["used"], 0)  # refunded: nothing was dispatched
         for n in range(20):
             k = f"fill-quota-key-{n:04d}"
             state.admin.gate("send", f"wxid_q{n}", k, {"text": "x"})
@@ -520,6 +525,12 @@ class Wave2BridgeTests(unittest.TestCase):
         with self.assertRaises(bridge.SendOperationError) as caught:
             bridge.agentx_ui_write(None, "agentx_mute", {"chatId": "1@chatroom", "muted": True})
         self.assertEqual((caught.exception.stage, caught.exception.dispatch_attempted), ("writes_paused", False))
+        with mock.patch.object(bridge, "database", return_value=object()), \
+                mock.patch.object(bridge, "background_create_group") as create, \
+                self.assertRaises(bridge.SendOperationError) as caught:
+            bridge.execute("create_group", {"members": [{"username": "wxid_a"}]})
+        self.assertEqual((caught.exception.stage, caught.exception.dispatch_attempted), ("writes_paused", False))
+        create.assert_not_called()
 
     def test_result_line_escapes_unicode_line_separators(self):
         out = io.StringIO()

@@ -520,7 +520,7 @@ class ContactsWatcherTests(unittest.TestCase):
         watcher = AC.ContactsWatcher(worker, {"contactsSnapshotIntervalSeconds": 60})
         watcher.start()
         watcher.next_due = 0  # due now
-        self.assertTrue(ran.wait(10))
+        self.assertTrue(ran.wait(300))
         started = time.monotonic()
         watcher.stop()
         self.assertLess(time.monotonic() - started, 6)

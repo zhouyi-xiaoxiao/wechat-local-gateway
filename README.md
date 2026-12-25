@@ -1,8 +1,10 @@
 # WeChat Local Gateway（微信本地网关）
 
+[![tests](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway/actions/workflows/tests.yml/badge.svg)](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway/actions/workflows/tests.yml)
+
 > English summary below.
 
-把 **Windows 上已登录的微信 4.x 桌面版** 包装成一个只在本机可访问的 REST + MCP 接口，让你自己的脚本或任何支持 MCP 的 AI 助手能**读取**聊天、联系人、群成员、历史消息和附件元数据，并在你明确确认后**发送文本**、改备注、置顶等。
+把 **Windows 上已登录的微信 4.x 桌面版** 包装成一个只在本机可访问的 REST + MCP 接口，让你自己的脚本或任何支持 MCP 的 AI 助手能**读取**聊天、联系人、群成员、历史消息和附件元数据；你打开写入以后，还能**发送文本**、改备注、置顶等。
 
 底层使用社区库 [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica)（SQLCipher 本地库读取 + UIA 界面自动化）。本项目在它之上加了：本机鉴权（读写 / 只读两把密钥）、幂等发送账本、发送后回读确认、限速和每日配额、写入总闸、自检、MCP 服务器。
 
@@ -17,14 +19,33 @@
 
 | 类别 | 接口举例 | 需要的密钥 |
 |---|---|---|
-| 状态 / 能力矩阵 | `GET /health`、`GET /v1/status`、`GET /v1/capabilities` | 只读 |
+| 状态 | `GET /health`、`GET /v1/status`（账号已打码） | 不用密钥 |
+| 能力矩阵 | `GET /v1/capabilities` | 只读 |
 | 联系人 / 会话 / 群 | `GET /v1/contacts`、`/v1/chats`、`/v1/groups`、`/v1/groups/members` | 只读 |
 | 历史和增量 | `GET /v1/history`、`/v1/messages/changes`、`/v1/recent`、`/v1/search` | 只读 |
 | 附件 | `GET /v1/attachments`、`/v1/files`（只返回已下载且校验通过的文件） | 只读 |
-| 发送文本 | `POST /v1/messages/text`（幂等键 + 发后回读） | 读写 |
-| 助理功能 | 备注、置顶、免打扰、标签、拉群等（见 `docs/API.md`） | 读写，多数还要确认 |
+| 发送文本 | `POST /v1/messages/text`（幂等键 + 文字哈希 + 发后回读） | 读写 |
+| 助理功能 | 备注、置顶、免打扰、标签、拉群等（见 `docs/API.md`） | 读写；建群、免打扰、群里 @ 人、加好友、邀请进群还要带确认字段 |
 
 完整接口说明见 [`docs/API.md`](docs/API.md)。`GET /v1/capabilities` 会实时告诉你当前哪些读写可用。
+
+## 写入的限制
+
+装好后默认只能读。打开写入以后，每个写请求还要过下面几道关。除最后一条外，测试都在 `app/tests/test_safety_claims.py`。
+
+| 限制 | 具体行为 | 测试 |
+|---|---|---|
+| 只有本机能连 | `bind` 只接受 `127.0.0.1`，写成别的网关不启动 | `LoopbackOnlyTests` |
+| 默认只读 | 没有 `config.json`、没写 `allowLegacyUiWrites`、照抄示例配置，都不能写微信；只有 JSON 的 `true` 才算打开 | `ReadOnlyByDefaultTests` |
+| 写入总闸 | `allowLegacyUiWrites` 关着时，11 个写接口、写队列 `POST /v1/jobs` 和会试填备注的检查接口都返回 503，不碰微信窗口，也不会留到以后执行。带 `Prefer: respond-async` 的发消息先回 202，随后记为失败，同样不会发 | `MasterSwitchTests`、`JobQueueTests` |
+| 只认你填的账号 | 登录的账号不是 `ownerWxid`，或者没填，写入返回 423 | `OwnerAccountTests` |
+| 只读密钥不能写 | 用只读密钥调写接口返回 403 | `ReadOnlyKeyTests` |
+| 每日上限 | 到了上限返回 429，并告诉你多久以后再试；上限不能设成 0 或负数来取消 | `DailyLimitTests` |
+| 随时能全停 | `POST /v1/admin/writes`，正文 `{"paused": true, "reason": "…"}`（读写密钥）：所有写接口返回 423，直到你恢复（`"paused": false`）；发给自己“文件传输助手”的文字不受影响 | `PauseTests` |
+| 写队列也要过这几关 | 总闸开着时，`POST /v1/jobs` 先收下（202），轮到执行时再查：暂停中，或者登录的账号不对，就留着不执行，**条件恢复后（包括后来才填对 `ownerWxid`）会自动接着执行**；暂停时，发给自己“文件传输助手”的照发；到了每日上限的那条作废。关总闸之前排着的也会留到重新打开。不想要的，用 `POST /v1/jobs/control`，正文 `{"action": "cancel"}`（读写密钥）全部取消 | `JobQueueTests` |
+| 不发给重名的人 | 发送前核对打开的是不是对方的聊天。标题也可能是别人的（重名、昵称相同）时，重新从会话列表或搜索里点进去；还分不清就不发。少数情况防不住，见“已知限制” | `app/tests/test_send_identity.py` |
+
+这些测试用的是假的微信窗口和假数据库，没有拿真微信逐条验证。
 
 ## 环境要求
 
@@ -40,7 +61,7 @@ git clone https://github.com/zhouyi-xiaoxiao/wechat-local-gateway.git
 cd wechat-local-gateway
 py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
-copy config.example.json config.json   # 按需修改
+copy config.example.json config.json   # 要写入的话，填 ownerWxid 并打开 allowLegacyUiWrites
 ```
 
 `config.json` 字段：
@@ -48,10 +69,15 @@ copy config.example.json config.json   # 按需修改
 | 字段 | 说明 |
 |---|---|
 | `bind` / `port` | 只能是 `127.0.0.1`；默认端口 `3211` |
-| `weixinExecutable` | 微信主程序路径 |
+| `weixinExecutable` | 只能是默认安装位置 `C:\Program Files\Tencent\Weixin\Weixin.exe`，写成别的网关不启动 |
 | `keepWeixinRunning` | 微信退出时是否自动拉起 |
-| `allowLegacyUiWrites` | 是否允许通过界面自动化写入（发消息等）。**默认 `false`=只读**，确认读取正常后再打开 |
-| `agentxAdmin.*DailyLimit` | 置顶 / 联系人类操作的每日上限 |
+| `allowLegacyUiWrites` | 写入总闸：是否允许通过界面自动化写入（发消息等）。**默认 `false`=只读**，确认读取正常后再改成 `true`（不要加引号） |
+| `ownerWxid` | 你自己的微信内部 id，就是 `GET /v1/self` 返回的 `username`。**不填就不能写入** |
+| `agentxAdmin.sendDailyLimit` | 每天最多发几条消息，默认 20；发给自己“文件传输助手”的不算 |
+| `agentxAdmin.contactDailyLimit` | 每天最多改几次备注、标签、电话，默认 200，两次之间至少隔 8 秒 |
+| `agentxAdmin.pinDailyLimit` | 每天最多置顶、免打扰几次，默认 120 |
+
+每日上限按伦敦时间的零点重新计。建群没有每日上限，但每次都要带 `confirmation: "EXECUTE"`。加好友和邀请进群另有自己的开关、名单和上限，默认关着，见 `docs/API.md`。改完 `config.json` 要重启网关。
 
 ## 运行
 
@@ -81,26 +107,44 @@ cd app
 npm ci
 ```
 
-在你的 MCP 客户端里添加一个 stdio 服务器：命令 `node`，参数 `<项目路径>\app\src\mcp-server.mjs`，环境变量 `WECHAT_GATEWAY_URL=http://127.0.0.1:3211`、`WECHAT_GATEWAY_API_KEY=<只读或读写密钥>`。之后 AI 就能调用 `wechat_status`、`wechat_list_chats`、`wechat_read_history` 等工具。一个常见用法：每天让 AI 读取指定群/私聊的增量消息，生成摘要和待办。
+在你的 MCP 客户端里添加一个 stdio 服务器：命令 `node`，参数 `<项目路径>\app\src\mcp-server.mjs`，环境变量 `WECHAT_GATEWAY_URL=http://127.0.0.1:3211`、`WECHAT_GATEWAY_API_KEY=<只读或读写密钥>`。之后 AI 就能调用 `wechat_status`、`wechat_list_chats`、`wechat_read_history` 等工具；能写微信的只有 `wechat_send_text`，要用读写密钥，而且要先打开写入。一个常见用法：每天让 AI 读取指定群/私聊的增量消息，生成摘要和待办。
 
 ### 从另一台电脑访问
 
 网关拒绝非回环地址。需要时请用你自己控制的 SSH 隧道把远端端口转到 Windows 的 `127.0.0.1:3211`，并只给远端只读密钥。
 
-## 自检与测试
+## 自检
 
 ```powershell
-.\.venv\Scripts\python.exe app\selftest.py --no-writes   # 只读自检
-cd app; ..\.venv\Scripts\python.exe -m unittest discover -s tests
-node tests\test-mcp-behavior.mjs
+.\.venv\Scripts\python.exe app\selftest.py --no-writes
 ```
 
-单元测试用假数据库和假界面，不需要真实微信，Windows / Linux 都能跑（694 个用例）。当前版本有 9 个界面导航相关的旧用例与实现不同步、会报失败，不影响网关运行，后续版本修正。`selftest.py` 不加 `--no-writes` 时会往**你自己的“文件传输助手”**发两条自测消息。
+自检需要微信已登录。它会读一遍数据，再在微信窗口里把各个写入界面打开、取消，不改任何东西。不加 `--no-writes` 时，还会往**你自己的“文件传输助手”**发一条文字（经网关，所以网关要在跑）和一个小文件，结果或微信版本和上次不同时再发一条结果摘要；`allowLegacyUiWrites` 没打开时都不发。
+
+## 测试
+
+测试用假数据库和假的微信窗口，不需要微信，也不需要 Windows。
+
+```shell
+python -m pip install -r requirements-test.txt
+cd app
+python -m unittest discover -s tests      # 735 条
+npm ci
+node tests/test-mcp-behavior.mjs          # MCP 服务器，9 个场景
+cd ..
+python -m unittest discover -s tests      # 自检程序，126 条
+```
+
+1.0.1 在 macOS（Python 3.12.16，Node.js 26.14）上跑过：0 条失败，2 条跳过。跳过的一条要装 `wechatauto-replica`，另一条要一个不在本仓库里的代理脚本。推送到 main 和每个 PR，GitHub Actions 会在 Windows 和 Ubuntu 上用 Python 3.12 和 Node.js 24 各跑一遍，结果见页首的标记。
 
 ## 已知限制
 
 - 只支持 Windows 桌面版微信；网页版、Mac 版、手机端都不支持。
 - 写入依赖界面自动化：执行时微信窗口会被切换，界面布局变化可能让个别操作失败（网关会返回明确原因，不会伪造“已发送”）。
+- 发错人的风险没有完全消除。知道的有三种：
+  - 有人把昵称改成“文件传输助手”，他的聊天正开着，微信又没接住切换聊天的那次点击，或者两秒还没切过去：发给自己“文件传输助手”的消息会进他的聊天。
+  - 只有你和另一个人、又没起名的群，标题可能就是那个人的名字：这个群正开着，或者会话列表里只看得到它、看不到那个人时，发给那个人（或同名的人）的消息可能进群里。
+  - 有个聊天只在会话列表里，本机通讯录数据里没有它的记录，网关就不知道它叫什么。它和收件人同名，又正开着，或者会话列表里只看得到它、看不到收件人时，消息会进那个聊天。
 - 不支持发送文件 / 图片；附件只能读取本机已下载的文件。
 - 历史只限本机数据库里同步过的部分，不等于云端完整记录。
 
@@ -108,25 +152,15 @@ node tests\test-mcp-behavior.mjs
 
 ## English summary
 
-**WeChat Local Gateway** exposes a logged-in **WeChat 4.x for Windows** desktop client as a loopback-only REST + MCP API, so your own scripts or AI agents can read chats, contacts, group members, history and attachment metadata, and — after explicit confirmation — send text messages and manage remarks/pins. It builds on the community library [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica) and adds API-key auth (read/write and read-only keys), an idempotent send ledger with read-back verification, rate limits, a global write switch, a self-test and an MCP server.
+**WeChat Local Gateway** exposes a logged-in **WeChat 4.x for Windows** desktop client as a loopback-only REST + MCP API, so your own scripts or AI agents can read chats, contacts, group members, history and attachment metadata, and, once you turn writes on, send text messages and manage remarks, labels and pins. It builds on the community library [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica) and adds API-key auth (read/write and read-only keys), an idempotent send ledger with read-back verification, rate limits, a global write switch, a self-test and an MCP server.
 
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 
+Writes are off after installation. To turn them on, set `allowLegacyUiWrites` to `true` and put your own account id (`username` from `GET /v1/self`) in `ownerWxid`. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends (messages to your own File Transfer Assistant are sent even while paused); cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
+
+Tests need neither WeChat nor Windows: `python -m pip install -r requirements-test.txt`, then `python -m unittest discover -s tests` in `app` and again in the repository root. GitHub Actions runs them on Windows and Ubuntu.
+
 **Disclaimer:** unofficial and not affiliated with Tencent/WeChat. Automating a personal WeChat account may violate WeChat's terms and can get the account restricted. Use only with your own account and data you are entitled to process, respect other people's privacy and local law, and never use it for spam. Provided as-is under the MIT License.
-
-## FAQ / Common Questions
-
-### Is this an official WeChat integration?
-No. It is an unofficial project built for a user-owned Windows desktop session. The existing account-risk and terms-of-service disclaimer remains in force.
-
-### What is the security boundary?
-The gateway binds to `127.0.0.1`, separates read-only and read-write keys, and keeps writes behind an explicit switch plus confirmation-oriented safeguards.
-
-### How do REST and MCP differ here?
-REST exposes the HTTP contract for scripts and services. MCP provides named tools for compatible assistants while using the same local gateway boundary.
-
-### Does it send messages by default?
-No. The documented configuration defaults to read-only behavior, and write automation must be enabled deliberately.
 
 ## Related Projects & Author
 

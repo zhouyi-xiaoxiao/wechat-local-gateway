@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,14 +64,21 @@ async function request(pathname, { method = 'GET', query = {}, body, idempotency
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function sendTextAndPoll({ receiver, text, idempotencyKey }) {
-  const deadline = Date.now() + 18_000;
+// The gateway refuses a text without this hash.  Same form as canonical_text()
+// in gateway.py: LF line ends, no line breaks at the end.
+function textSha256(text) {
+  const canonical = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+async function sendTextAndPoll({ receiver, text, idempotencyKey, confirmation }, { waitMs = 18_000 } = {}) {
+  const deadline = Date.now() + waitMs;
   let current = null;
   let initialError = null;
   let lastPollError = null;
   try {
     current = await request('/v1/messages/text', {
-      method: 'POST', body: { receiver, text }, idempotencyKey,
+      method: 'POST', body: { receiver, text, textSha256: textSha256(text), confirmation }, idempotencyKey,
       prefer: 'respond-async', timeoutMs: 4_000
     });
   } catch (error) {
@@ -97,7 +105,11 @@ async function sendTextAndPoll({ receiver, text, idempotencyKey }) {
       }
     }
   }
-  if (!current) throw initialError || lastPollError || new Error('WeChat send status was unavailable');
+  if (!current) {
+    // The text may have gone out: an answer that never came is not a refusal.
+    const reason = (initialError || lastPollError)?.message || 'the gateway gave no status';
+    throw new Error(`WeChat send outcome is unknown (${reason}). Look it up with wechat_send_status and the same idempotencyKey before sending again.`);
+  }
   if (current.status === 'verified') return current;
   if (current.status === 'failed_retryable') {
     throw new Error(`WeChat send failed before dispatch and can be retried with the same idempotency key: ${current.detail?.error || 'unknown bridge error'}`);
@@ -110,6 +122,9 @@ async function sendTextAndPoll({ receiver, text, idempotencyKey }) {
       ...current, pollTimedOut: true, doNotResendSameKey: true,
       statusEndpoint: '/v1/outbound'
     };
+  }
+  if (['blocked', 'limited', 'rejected'].includes(current.status)) {
+    throw new Error(`WeChat gateway refused the send (${current.status}): ${current.error || 'no reason given'}`);
   }
   throw new Error(`Unexpected WeChat send status: ${current.status || 'missing'}`);
 }
@@ -228,11 +243,13 @@ server.registerTool('wechat_send_status', {
 }, guarded(({ idempotencyKey }) => request('/v1/outbound', { query: { key: idempotencyKey } })));
 
 server.registerTool('wechat_send_text', {
-  title: 'Send WeChat text', description: 'EXTERNAL WRITE: send one text message to one exact existing wxid or chatroom id. Confirm exact target and full text first.',
+  title: 'Send WeChat text', description: 'EXTERNAL WRITE: send one text message to one exact existing wxid or chatroom id. Confirm exact target and full text first. A group (id ending in @chatroom) also needs confirmation.',
   inputSchema: z.object({
     receiver: z.string().regex(/^[A-Za-z0-9_@.:-]{3,160}$/),
     text: z.string().min(1).max(5000),
-    idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{16,200}$/)
+    idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{16,200}$/),
+    confirmation: z.string().trim().min(1).max(64).optional()
+      .describe('Groups only: who approved this message, in at most 64 characters.')
   }),
   annotations: writeAnnotations
 }, guarded(sendTextAndPoll));

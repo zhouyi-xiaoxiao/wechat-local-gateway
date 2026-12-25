@@ -4,9 +4,11 @@
   "rpcPort": 10086,
   "keepWeixinRunning": true,
   "weixinExecutable": "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+  "ownerWxid": "",
   "allowLegacyUiWrites": false,
   "agentxAdmin": {
-    "pinDailyLimit": 400,
-    "contactDailyLimit": 5000
+    "sendDailyLimit": 20,
+    "contactDailyLimit": 200,
+    "pinDailyLimit": 120
   }
 }

@@ -96,7 +96,7 @@ PANEL_TOGGLE_S = 1.0
 RESTORE_MIN_S = 20.0                  # reserved for fold-back + re-opening the previous chat; these
                                       # steps are cut to (kill time - SUBMIT_MARGIN_S), see restore_budget
 REOPEN_OPEN_S = 6.0                   # finish(): open the previous chat once its cell is in view (not cut)
-WINDOW_SETTLE_S = 2.0                 # = agentx_ui.PREFLIGHT_WINDOW_SETTLE_S (a test checks)
+WINDOW_SETTLE_S = 3.5                 # = agentx_ui.PREFLIGHT_WINDOW_SETTLE_S (a test checks)
 READBACK_MIN_S = 2.0                  # one contact.db read
 READBACK_GUARD_S = 10.0               # the in-worker readback ends this long before the kill
 OURS_POPUPS_MAX = 2                   # windows of ours after a submit (profile + dialog / picker popup)

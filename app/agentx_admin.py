@@ -113,7 +113,7 @@ WRITE_PATHS = {
     "/v1/contacts/phone": ("phone", "username"),
     "/v1/labels": ("labelCreate", None),
     "/v1/groups": ("groupCreate", None),
-    # target = the card's chat (merrycat) / the group id; the card and member
+    # target = the card's chat / the group id; the card and member
     # objects live in agentx_social's own ledger (state/social-ops.sqlite3).
     "/v1/contacts/friend-requests": ("friendAdd", None),
     "/v1/groups/invite": ("groupInvite", "groupId"),
@@ -1348,6 +1348,12 @@ class AdminService:
                                                   header_key if len(items) == 1 else None))
             except ValueError as exc:
                 raise ValueError(f"job {index}: {exc}") from exc
+        if not getattr(self.app, "allow_legacy_ui_writes", True):
+            # A job stored now would go out by itself once the owner turns writes on.
+            return 503, {"error": "Native UI writes are disabled (allowLegacyUiWrites=false); nothing was "
+                                  "queued now, jobs queued earlier are kept (see GET /v1/jobs)",
+                         "status": "failed_retryable", "stage": "backend_gate",
+                         "dispatchAttempted": False}
         now = self.clock()
         out, created, conflicts = [], 0, 0
         with self.store.tx(immediate=True) as db:

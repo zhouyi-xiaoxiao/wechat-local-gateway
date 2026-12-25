@@ -92,15 +92,23 @@ class WakeHelperTests(unittest.TestCase):
         self.assertTrue(st["result"]["woke"])
 
     def test_throttled_for_same_pid_then_retries_after_interval(self):
+        interval = bridge.ACCESSIBILITY_WAKE_INTERVAL
         d = FakeDriver(result={"woke": False, "mmuiTree": False, "reason": "scan_ambiguous"})
         bridge._probe_accessibility_wake(d, 100, now=1000)
-        out = bridge._probe_accessibility_wake(d, 100, now=1000 + 30)
-        self.assertEqual(out["reason"], "throttled")
-        self.assertEqual(out["last"]["reason"], "scan_ambiguous")
+        for age in (0, interval / 2, interval - 0.1):
+            out = bridge._probe_accessibility_wake(d, 100, now=1000 + age)
+            self.assertEqual((out["attempted"], out["reason"]), (False, "throttled"), age)
+            self.assertEqual(out["last"]["reason"], "scan_ambiguous")
         self.assertEqual(d.calls, 1)
-        out = bridge._probe_accessibility_wake(d, 100, now=1000 + bridge.ACCESSIBILITY_WAKE_INTERVAL + 1)
+        out = bridge._probe_accessibility_wake(d, 100, now=1000 + interval)
         self.assertTrue(out["attempted"])
         self.assertEqual(d.calls, 2)
+
+    def test_interval_retries_before_weixin_drops_the_tree_again(self):
+        """Weixin 4.2.0.13 drops the mmui tree about 30 s after a wake (2026-11-12): a longer
+        interval would leave the gateway without a readable window until the next attempt."""
+        self.assertGreater(bridge.ACCESSIBILITY_WAKE_INTERVAL, 0)
+        self.assertLess(bridge.ACCESSIBILITY_WAKE_INTERVAL, 30)
 
     def test_new_pid_is_not_throttled(self):
         d = FakeDriver()

@@ -214,18 +214,18 @@ class ValidationTests(unittest.TestCase):
 
     def test_profile_must_show_searched_wechat_id(self):
         self.assertTrue(ax.profile_shows_search_id("anything", {"query": "Alpha"}))
-        target = {"query": "feixiang-3", "verifyProfileId": "feixiang-3", "idSearch": True}
-        self.assertTrue(ax.profile_shows_search_id(" feixiang-3 ", target))
-        self.assertFalse(ax.profile_shows_search_id("feixiang-33", target))
+        target = {"query": "sample-3", "verifyProfileId": "sample-3", "idSearch": True}
+        self.assertTrue(ax.profile_shows_search_id(" sample-3 ", target))
+        self.assertFalse(ax.profile_shows_search_id("sample-33", target))
         self.assertFalse(ax.profile_shows_search_id("", target))
         self.assertFalse(ax.profile_shows_search_id(None, target))
-        row = {"username": "feixiang-3", "alias": "", "remark": "", "nick_name": "Halo"}
-        self.assertTrue(ax.profile_identity_ok("feixiang-3", row))
+        row = {"username": "sample-3", "alias": "", "remark": "", "nick_name": "Halo"}
+        self.assertTrue(ax.profile_identity_ok("sample-3", row))
         self.assertFalse(ax.profile_identity_ok("wxid_other", row))
 
     def test_profile_identity_and_dialog_prefill(self):
-        row = {"username": "wxid_a", "alias": "liang", "remark": "R", "nick_name": "N"}
-        self.assertTrue(ax.profile_identity_ok("liang", row))
+        row = {"username": "wxid_a", "alias": "alias01", "remark": "R", "nick_name": "N"}
+        self.assertTrue(ax.profile_identity_ok("alias01", row))
         self.assertTrue(ax.profile_identity_ok("wxid_a", row))
         self.assertFalse(ax.profile_identity_ok("other", row))
         self.assertFalse(ax.profile_identity_ok(None, row))
@@ -1610,9 +1610,9 @@ class OfficialLogicTests(unittest.TestCase):
 
     def test_layout_inherits_section_after_header_scrolled_away(self):
         known = {}
-        top = self.rows("#公众号", "示例大学学生会", "示例大学数学学院", "示例大学理学院", "示例大学宣怀学院")
+        top = self.rows("#公众号", "示例大学学生会", "示例大学数学学院", "示例大学理学院", "示例大学创业学院")
         self.assertEqual(ax.official_search_layout(top, "示例大学", known)["hits"], [])
-        scrolled = self.rows("示例大学理学院", "示例大学宣怀学院", "示例大学教务处", "示例大学", "示例大学招生办")
+        scrolled = self.rows("示例大学理学院", "示例大学创业学院", "示例大学教务处", "示例大学", "示例大学招生办")
         # without the earlier snapshot nothing above the first header has a section
         self.assertEqual(ax.official_search_layout(scrolled, "示例大学")["hits"], [])
         self.assertEqual(ax.official_search_hits(scrolled, "示例大学"), [])

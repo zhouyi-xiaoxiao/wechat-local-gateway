@@ -10,6 +10,7 @@ authors:
 repository-code: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
 url: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
 license: MIT
+version: 1.0.1
 keywords:
   - wechat
   - local-first
@@ -21,4 +22,4 @@ keywords:
   - windows
   - ui-automation
   - sqlite
-abstract: "A loopback-only REST and MCP gateway for a logged-in WeChat desktop session, with read-only defaults and confirmed write operations."
+abstract: "A loopback-only REST and MCP gateway for a logged-in WeChat desktop session. Read-only until the owner turns writes on."

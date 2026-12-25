@@ -10,15 +10,15 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 - `profile_cached`：Weixin 进程仍在运行，但当前原生聊天窗口不可用；profile 读取继续可用，所有写入会安全拒绝并返回明确原因。
 - `awaiting_scan` / `error`：读取和写入都不宣称可用。
 
-当前 V04 协议后端的纯 headless 写入仍需一次单独的协议授权和账户绑定；在此之前网关不会绕过微信登录，也不会伪造“已发送”。
+所有写入都要通过已登录的微信窗口完成。网关不会绕过微信登录，也不会伪造“已发送”。
 
 ## REST API
 
 只读：
 
-- `GET /health`、`GET /v1/status`
+- `GET /health`、`GET /v1/status`：不用密钥；登录账号已打码
 - `GET /v1/capabilities`：当前读写能力矩阵，Agent 应先读取此接口
-- `GET /v1/self`
+- `GET /v1/self`：登录账号自己的资料；`username` 就是要填进 `ownerWxid` 的值
 - `GET /v1/contacts?q=&limit=`
 - `GET /v1/chats?limit=&includeCounts=`
 - `GET /v1/groups?limit=&includeMembers=`：默认不返回大群成员数组；返回 `memberCoverage`
@@ -50,8 +50,8 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 写入：
 
-- `POST /v1/messages/text`：JSON `{receiver,text}`，必须带 `Idempotency-Key`；发送完成前后都会做本地消息回读，状态可用 `GET /v1/outbound?key=` 查询
-- `POST /v1/groups`：JSON `{members:[{username,query,expectedName}],confirmation:"EXECUTE"}`，必须带 `Idempotency-Key`；成员以本机 wxid 精确绑定，完成后要求群成员集合精确回读
+- `POST /v1/messages/text`：JSON `{receiver,text}`，必须带 `Idempotency-Key` 和 `X-Text-SHA256`（`text` 的 SHA-256 十六进制：先把换行统一成 `\n`、去掉末尾的换行，再按 UTF-8 算；也可以写成正文里的 `textSha256`），缺了或对不上返回 400；发到群（`…@chatroom`）时正文还要有 `confirmation`（1–64 个字）。发送完成前后都会做本地消息回读，状态可用 `GET /v1/outbound?key=` 查询
+- `POST /v1/groups`：JSON `{members:[{username,query,expectedName}],confirmation:"EXECUTE"}`，必须带 `Idempotency-Key`；成员以本机 wxid 精确绑定，完成后要求群成员集合精确回读。没有每日上限。界面动作开始前失败（包括 `allowLegacyUiWrites` 没打开）返回 503 和 `failed_retryable`，可以用同一个 key 重试
 - `GET /v1/groups/status?key=`：读取建群幂等状态，不会重复建群
 - `POST /v1/sessions/pin`、`POST /v1/contacts/remark`、`GET /v1/ops?key=`：见上文「微信助理界面写入」
 
@@ -59,13 +59,25 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 ## 微信助理 wave 2（2026-10-28）
 
-模块：`agentx_admin.py`（GW1/2/9/11/12/13/19）、`agentx_events.py`（GW3/4/5/6/16）、`agentx_contacts.py`（GW7/8/14/18）、`agentx_search.py`（GW15）、`agentx_ui.py`（GW17/20/21/23/24）。`bridge_worker.execute()` 按操作名转发，模块缺失只影响自己的接口。
+模块：`agentx_admin.py`、`agentx_events.py`、`agentx_contacts.py`、`agentx_search.py`、`agentx_ui.py`。`bridge_worker.execute()` 按操作名转发，模块缺失只影响自己的接口。
 
-**写入闸（所有改微信的 POST）**：`/v1/messages/text`、`/v1/groups`、`/v1/sessions/pin`、`/v1/contacts/remark`、`/v1/contacts/labels`、`/v1/contacts/phone`（别名 `/phones`）、`/v1/labels`、`/v1/sessions/mute`、`/v1/messages/text-at` 一律：完整 key → 参数校验（400，不占额度）→ 同 key 不同内容 409 → `agentx_admin` 闸 → 执行 → 写账本。闸的结果：写入暂停或登录账号不是本人 423；超额/限速 429 + `Retry-After`（发消息除文件传输助手外每天 20 条，含 text-at；联系人写含置顶、免打扰每天 200 次且间隔 ≥8 秒）；缺 `Idempotency-Key` 400。`agentx_admin` 加载失败时所有写接口 503（fail closed）。`bridge_worker` 在界面写和发消息前再查一次 `state\WRITES_PAUSED`。
+**写入闸（所有改微信的 POST）**：`/v1/messages/text`、`/v1/groups`、`/v1/sessions/pin`、`/v1/contacts/remark`、`/v1/contacts/labels`、`/v1/contacts/phone`（别名 `/phones`）、`/v1/labels`、`/v1/sessions/mute`、`/v1/messages/text-at` 一律：完整 key → 参数校验（400，不占额度）→ 同 key 不同内容 409 → `agentx_admin` 闸 → 执行 → 写账本。闸的结果：写入暂停，或者登录账号不是 `config.json` 里的 `ownerWxid`（没填也算）423；超额/限速 429 + `Retry-After`；缺 `Idempotency-Key` 400。`agentx_admin` 加载失败时所有写接口 503（fail closed）。`bridge_worker` 在界面写和发消息前再查一次 `state\WRITES_PAUSED`。
+
+**写队列**：`POST /v1/jobs`（完整 key）收 `send`、`pin`、`remark`、`labels`、`phone`、`labelCreate`。写入总闸关着时返回 503，不存。总闸开着时返回 202 并存在本机，重启后还在；轮到执行时才过上面的闸：暂停中（发给文件传输助手的除外）或账号不对就留着，条件恢复后自动执行；到了每日上限的那条记为 `rejected`，不再执行。`GET /v1/jobs?status=queued` 查看，`POST /v1/jobs/control {"action":"cancel"}` 取消全部排队的，加 `id`、`batch` 或 `lane` 只取消一部分。
+
+每日上限按伦敦时间零点重新计，`config.json` 的 `agentxAdmin` 里可以改：
+
+| 设置 | 默认 | 算哪些写入 |
+|---|---|---|
+| `sendDailyLimit` | 20 | 发消息，含群里 @ 人；发给文件传输助手的不算 |
+| `contactDailyLimit` | 200 | 备注、标签、电话、新建标签；两次之间至少隔 8 秒 |
+| `pinDailyLimit` | 120 | 置顶、免打扰 |
+
+三项都必须是 1 以上的整数，否则网关照常启动，但所有写接口返回 503。建群不受这三项限制。`contactWriteKinds` 决定哪些写入算进 `contactDailyLimit`，不要写成空的，否则备注、标签、电话、新建标签的每日上限和 8 秒间隔都不起作用。
 
 **只由用户命令触发**：`/v1/sessions/mute` 与 `/v1/messages/text-at` 必须带 `confirmation:"USER_COMMAND"`（否则 400）；mute 另需 `userCommandSeq`（触发它的命令编号）。两者都不进 `/v1/jobs` 队列。text-at 未经现场验证，界面模块默认 503（`acceptUnverifiedUi:true` 才执行）。
 
-**标签白名单（D21）**：`/v1/contacts/labels {username, add[], remove[], expectedLabels?, allowExisting?}` 只放行托管标签 id（`state\agentx-managed-labels.json` + 配置 `agentxLabels.managedIds`，原有 12 个标签 id 1–12 永不托管）；碰非托管标签返回 403，除非直接请求带 `allowExisting:true`（完整 key；队列任务一律不认）。`POST /v1/labels {name, viaUsername}` 新建成功后自动登记为托管。`GET /v1/labels/managed` 查看。
+**标签白名单**：`/v1/contacts/labels {username, add[], remove[], expectedLabels?, allowExisting?}` 只放行托管标签 id（`state\agentx-managed-labels.json` + 配置 `agentxLabels.managedIds`，原有 12 个标签 id 1–12 永不托管）；碰非托管标签返回 403，除非直接请求带 `allowExisting:true`（完整 key；队列任务一律不认）。`POST /v1/labels {name, viaUsername}` 新建成功后自动登记为托管。`GET /v1/labels/managed` 查看。
 
 只读（读 key）：
 
@@ -85,13 +97,23 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 **语义修正**：群免打扰 = `contact.chat_room_notify == 0`（实测切换验证），个人免打扰 = `flag & 0x200`；wave 1 的 `agentx_reads` 把群的情况写反了，`/v1/people`、`/v1/pins`、`/v1/unreplied` 的 `muted` 从 wave 2 起按新口径。联系人变更账本为此重建基线（旧账本留作 `ledger.sqlite3.pre-wave2-20261027`）。
 
-**GW9**：bridge 自带回读约 8 秒；没找到时网关再用 `agentx_send_readback` 按 hash 找约 7 秒（`sendReadbackExtraSeconds`），找到才算 verified，响应顶层给 `seq/localId/serverId/messageTime/messageShard`。
+**发送后的回读**：bridge 自带回读约 8 秒；没找到时网关再用 `agentx_send_readback` 按 hash 找约 7 秒（`sendReadbackExtraSeconds`），找到才算 verified，响应顶层给 `seq/localId/serverId/messageTime/messageShard`。
 
 
+
+## 加好友和邀请进群
+
+`POST /v1/contacts/friend-requests`（从聊天里的名片加好友）和 `POST /v1/groups/invite`（邀请进已有的群）默认关闭，要先在 `state/social-limits.json` 里打开开关，并把允许的名片、昵称、群和成员列进去。除了上面的写入闸，它们另有自己的每日上限和间隔。正文里的 `mode`：
+
+- `plan`：只查本机数据库，不碰界面。
+- `preflight`：走到最后一屏再取消，不提交。
+- `execute`：还要 `confirmation:"USER_COMMAND"` 和 `userCommandSeq`，也就是本人 600 秒内在文件传输助手里手打的 `/加好友 …` 或 `/拉群 …` 那条消息的编号。
+
+`GET` 同一路径加 `?key=` 查结果。微信提示操作频繁时，加好友自动停 24 小时。
 
 ## MCP
 
-`app/src/mcp-server.mjs` 提供 `wechat_status`、`wechat_capabilities`、`wechat_self`、联系人/会话/历史/最近消息/附件元数据读取、`wechat_list_groups`、`wechat_group_members` 和幂等文本发送工具。wave 2 起另有只读工具 `wechat_health`、`wechat_people`、`wechat_pins`、`wechat_unreplied`、`wechat_stats`、`wechat_events`、`wechat_filehelper_commands`、`wechat_group_nicknames`、`wechat_contacts_changes`、`wechat_contact_origin`、`wechat_search`、`wechat_search_status`、`wechat_quota`、`wechat_ops`（界面写不经 MCP 暴露）。在其他电脑上运行 MCP 时，把 `WECHAT_GATEWAY_URL` 指向你自己的隧道地址，并把 `WECHAT_GATEWAY_API_KEY` 配置成 `read-api-key.txt` 中的只读密钥即可复用同一个 API；需要写入时才使用完整 `api-key.txt`。
+`app/src/mcp-server.mjs` 提供 `wechat_status`、`wechat_capabilities`、`wechat_self`、联系人/会话/历史/最近消息/附件元数据读取、`wechat_list_groups`、`wechat_group_members` 和幂等文本发送工具 `wechat_send_text`（发到群时要带 `confirmation`，写明谁同意发的）。wave 2 起另有只读工具 `wechat_health`、`wechat_people`、`wechat_pins`、`wechat_unreplied`、`wechat_stats`、`wechat_events`、`wechat_filehelper_commands`、`wechat_group_nicknames`、`wechat_contacts_changes`、`wechat_contact_origin`、`wechat_search`、`wechat_search_status`、`wechat_quota`、`wechat_ops`（界面写不经 MCP 暴露）。在其他电脑上运行 MCP 时，把 `WECHAT_GATEWAY_URL` 指向你自己的隧道地址，并把 `WECHAT_GATEWAY_API_KEY` 配置成 `read-api-key.txt` 中的只读密钥即可复用同一个 API；需要写入时才使用完整 `api-key.txt`。
 
 本机 profile 的历史范围取决于 Windows 微信实际同步和保留的数据；接口会返回 `coverage`，不会把本地快照表述成云端完整历史。
 
