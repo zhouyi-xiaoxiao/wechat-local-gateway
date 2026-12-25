@@ -22,6 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -146,9 +147,9 @@ class SafetyCase(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def call(self, path, body=None, api_key=FULL_KEY):
+    def call(self, path, body=None, api_key=FULL_KEY, **more_headers):
         """(HTTP status, JSON, headers, worker operations this request caused)"""
-        headers = {"Content-Type": "application/json", "Idempotency-Key": new_key()}
+        headers = {"Content-Type": "application/json", "Idempotency-Key": new_key(), **more_headers}
         if api_key:
             headers["Authorization"] = "Bearer " + api_key
         request = urllib.request.Request(
@@ -248,10 +249,13 @@ class MasterSwitchTests(SafetyCase):
         """``Prefer: respond-async`` answers 202 first; the send then fails and is not kept for later."""
         self.serve({})
         body, key = WRITES["/v1/messages/text"][0], new_key()
-        with mock.patch.object(gateway.threading.Thread, "start", gateway.threading.Thread.run):
-            record = self.app.send_text(body["receiver"], body["text"], key,
-                                        expected_sha256=body["textSha256"], respond_async=True)
-        self.assertEqual(self.app.archive.get_send(key)["status"], "failed_retryable", record)
+        status, answer, _, _ = self.call("/v1/messages/text", body,
+                                         **{"Idempotency-Key": key, "Prefer": "respond-async"})
+        self.assertEqual(status, 202, answer)
+        deadline = time.monotonic() + 60
+        while self.app.archive.get_send(key)["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.app.archive.get_send(key)["status"], "failed_retryable")
         self.assertEqual(self.ops, [])
 
     def test_switch_on_lets_the_same_requests_through(self):
@@ -417,15 +421,15 @@ class JobQueueTests(SafetyCase):
     def test_jobs_from_before_the_switch_went_off_wait_and_can_be_cancelled(self):
         for cancel in (False, True):
             with self.subTest(cancel=cancel):
+                job = {"jobs": [{"kind": "send", "idempotencyKey": new_key(),
+                                 "payload": {"receiver": "wxid_a", "text": "hi"}}]}
                 self.serve(self.ON)
-                self.assertEqual(self.call("/v1/jobs", {"kind": "send", "receiver": "wxid_a",
-                                                        "text": f"hi {cancel}"})[0], 202)
+                self.assertEqual(self.call("/v1/jobs", job)[0], 202)
                 self.serve(self.OFF)
                 self.assertEqual(self.run_queue(), [])
                 self.assertEqual(self.queue()[-1], "queued")
                 # refused again under the same key, the answer says the first one is still there
-                status, answer, _, _ = self.call("/v1/jobs", {"kind": "send", "receiver": "wxid_a",
-                                                              "text": f"hi {cancel}"})
+                status, answer, _, _ = self.call("/v1/jobs", job)
                 self.assertEqual(status, 503)
                 self.assertIn("jobs queued earlier are kept", answer["error"])
                 if cancel:
