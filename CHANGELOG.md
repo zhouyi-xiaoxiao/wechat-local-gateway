@@ -34,7 +34,11 @@
 - 只在很慢的机器上才失败的几条测试不再依赖计时。
 - 加了 GitHub Actions：Windows 和 Ubuntu，Python 3.12，Node.js 24。只跑测试的依赖单独放在 `requirements-test.txt`。
 
-依赖没有变，仍是 `wechatauto-replica` 1.1.9。
+### 依赖
+
+- MCP 用的 npm 包升级，旧版有公开的安全漏洞（`npm audit` 报 4 个，1 个严重、3 个高）：`@modelcontextprotocol/client` 和 `@modelcontextprotocol/server` 2.0.0 → 2.6.0，`zod` 4.4.3 → 4.6.7，间接依赖 `cross-spawn` 7.0.6 → 7.1.2。用 MCP 的，请在 `app` 目录重跑一次 `npm ci`。
+- 影响有多大：这个 MCP 服务器只走标准输入输出，不开 HTTP，所以那几条 HTTP 和 OAuth 的漏洞用不上；`client` 和 `cross-spawn` 只给自检脚本和测试用，启动的是写死的命令。`zod` 那条（超大的输入会吃光内存）只有连着这个 MCP 的程序才触发得了。
+- Python 的依赖没有变，仍是 `wechatauto-replica` 1.1.9。
 
 ## 1.0.0（2026-12-08）
 
