@@ -26,6 +26,7 @@
   - 群名和某个人备注后面的昵称相同，或者和别人的名字只差首尾空格、末尾一个句号（一字不差的，1.0.0 也会拒绝），或者和另一个没起名的群的标题相同。给这样的群置顶、免打扰、@ 人、邀请进群也会拒绝；
   - 对方的名字和一个没起名的群的标题相同（比如“张三、李四”），又没有微信号可搜；
   - 微信把对方的聊天标题显示成昵称，而别人也有这个昵称。给对方改个不重复的备注没有用，因为标题显示的还是昵称。
+- MCP：客户端关掉标准输入以后，没办完的请求不再有回答（1.0.0 会答完再退出），这是新版 MCP 包的行为。发到一半断开的，先用 `wechat_send_status` 和同一个 `idempotencyKey` 查，不要直接重发。平常的 MCP 客户端一直开着标准输入，不受影响；用管道一次性喂请求的脚本会碰到。
 
 ### 测试
 
@@ -36,8 +37,9 @@
 
 ### 依赖
 
-- MCP 用的 npm 包升级，旧版有公开的安全漏洞（`npm audit` 报 4 个，1 个严重、3 个高）：`@modelcontextprotocol/client` 和 `@modelcontextprotocol/server` 2.0.0 → 2.6.0，`zod` 4.4.3 → 4.6.7，间接依赖 `cross-spawn` 7.0.6 → 7.1.2。用 MCP 的，请在 `app` 目录重跑一次 `npm ci`。
-- 影响有多大：这个 MCP 服务器只走标准输入输出，不开 HTTP，所以那几条 HTTP 和 OAuth 的漏洞用不上；`client` 和 `cross-spawn` 只给自检脚本和测试用，启动的是写死的命令。`zod` 那条（超大的输入会吃光内存）只有连着这个 MCP 的程序才触发得了。
+- MCP 用的 npm 包升级，旧版有公开的安全漏洞（`npm audit` 报 4 个，1 个严重、3 个高）：`@modelcontextprotocol/client` 和 `@modelcontextprotocol/server` 2.0.0 → 2.6.0，`zod` 4.4.3 → 4.6.7，间接依赖 `cross-spawn` 7.0.6 → 7.1.2。新增间接依赖 `@opentelemetry/api` 1.9.1，是新版 MCP 包带进来的。
+- 用 MCP 的，先退出 MCP 客户端（MCP 服务器是它启动的，重启网关不会换掉），在 `app` 目录重跑一次 `npm ci`，再打开客户端。
+- 影响有多大：这个 MCP 服务器只走标准输入输出，不开 HTTP，所以那几条 HTTP 和 OAuth 的漏洞用不上；`client` 和 `cross-spawn` 只给 `scripts/smoke-mcp.mjs` 和 MCP 测试用，启动的是写死的命令。`zod` 那条（超大的输入会吃光内存）只有连着这个 MCP 的程序才触发得了。
 - Python 的依赖没有变，仍是 `wechatauto-replica` 1.1.9。
 
 ## 1.0.0（2026-12-08）
