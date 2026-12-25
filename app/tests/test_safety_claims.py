@@ -7,6 +7,7 @@
     the read-only key cannot write          ReadOnlyKeyTests
     daily limits                            DailyLimitTests
     one call pauses every write             PauseTests
+    queued writes pass the same checks      JobQueueTests
 
 A fake worker stands in for the Weixin UI, so nothing is sent.  Each "refused"
 test has a counterpart where the same request gets through: a request that was
@@ -273,7 +274,7 @@ class MasterSwitchTests(SafetyCase):
         self.assertEqual(self.ops, ["agentx_remark_caps"])
 
     def test_capabilities_say_so(self):
-        flags = ("text", "groups", "pin", "remark", "labels", "phone", "labelCreate", "mute", "textAt")
+        flags = ("text", "groups", "pin", "remark", "labels", "phone", "labelCreate", "mute", "textAt", "jobs")
         self.serve({})
         payload = self.call("/v1/capabilities")[1]
         self.assertEqual({name: payload["write"][name] for name in flags}, dict.fromkeys(flags, False))
@@ -370,6 +371,81 @@ class PauseTests(SafetyCase):
         body, operation = WRITES["/v1/contacts/remark"]
         status, payload, _, ops = self.call("/v1/contacts/remark", body)
         self.assertEqual((status, ops), (200, [operation]), payload)
+
+
+class JobQueueTests(SafetyCase):
+    """POST /v1/jobs over HTTP.  Each serve() is a restart: the queue is on disk and stays."""
+    ON = {"allowLegacyUiWrites": True, "agentxAdmin": {"contactMinIntervalSeconds": 0}}
+    OFF = {**ON, "allowLegacyUiWrites": False}
+    ALL = {"jobs": [{"kind": kind, "payload": payload} for kind, payload in QUEUED.items()]}
+
+    def run_queue(self):
+        """Give the queue runner more turns than there are jobs; what the worker was asked to do."""
+        before = len(self.ops)
+        for _ in range(len(QUEUED) + 2):
+            self.app.admin.run_pending_once()
+        return self.ops[before:]
+
+    def queue(self):
+        return [job["status"] for job in self.call("/v1/jobs")[1]["data"]]
+
+    def test_switch_off_refuses_jobs_and_keeps_none_for_later(self):
+        self.serve(self.OFF)
+        for kind, payload in QUEUED.items():
+            for body in ({"kind": kind, **payload}, {"jobs": [{"kind": kind, "payload": payload}]}):
+                with self.subTest(kind=kind, body=body):
+                    status, answer, _, _ = self.call("/v1/jobs", body)
+                    self.assertEqual((status, answer["status"]), (503, "failed_retryable"))
+        self.assertEqual(self.queue(), [])
+        self.serve(self.ON)
+        self.assertEqual(self.run_queue(), [])
+        # the same jobs do run when they are sent with the switch on
+        self.assertEqual(self.call("/v1/jobs", self.ALL)[0], 202)
+        self.assertEqual(len(self.run_queue()), len(QUEUED))
+        self.assertEqual(self.queue(), ["done"] * len(QUEUED))
+
+    def test_jobs_from_before_the_switch_went_off_wait_and_can_be_cancelled(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                self.serve(self.ON)
+                self.assertEqual(self.call("/v1/jobs", {"kind": "send", "receiver": "wxid_a",
+                                                        "text": f"hi {cancel}"})[0], 202)
+                self.serve(self.OFF)
+                self.assertEqual(self.run_queue(), [])
+                self.assertEqual(self.queue()[-1], "queued")
+                if cancel:
+                    self.assertEqual(self.call("/v1/jobs/control", {"action": "cancel"})[1]["affected"], 1)
+                self.serve(self.ON)
+                self.assertEqual(self.run_queue(), [] if cancel else ["send_text"])
+                self.assertEqual(self.queue()[-1], "cancelled" if cancel else "done")
+
+    def test_paused_jobs_wait_until_you_resume(self):
+        self.serve(self.ON)
+        self.call("/v1/admin/writes", {"paused": True})
+        self.assertEqual(self.call("/v1/jobs", self.ALL)[0], 202)
+        self.assertEqual(self.run_queue(), [])
+        self.assertEqual(self.queue(), ["queued"] * len(QUEUED))
+        self.call("/v1/admin/writes", {"paused": False})
+        self.assertEqual(len(self.run_queue()), len(QUEUED))
+
+    def test_jobs_wait_while_another_account_is_logged_in(self):
+        self.serve({**self.ON, "ownerWxid": "wxid_myself"})
+        self.app.account = "wxid_somebody_else"
+        self.assertEqual(self.call("/v1/jobs", self.ALL)[0], 202)
+        self.assertEqual(self.run_queue(), [])
+        self.assertEqual(self.queue(), ["queued"] * len(QUEUED))
+        self.app.account = "wxid_myself"
+        self.assertEqual(len(self.run_queue()), len(QUEUED))
+
+    def test_jobs_over_a_daily_limit_are_dropped(self):
+        self.serve({**self.ON, "agentxAdmin": {
+            "sendDailyLimit": 1, "contactDailyLimit": 1, "pinDailyLimit": 1, "contactMinIntervalSeconds": 0}})
+        for kind in ("send", "remark", "pin"):
+            with self.subTest(kind=kind):
+                self.call("/v1/jobs", {"jobs": [
+                    {"kind": kind, "payload": QUEUED[kind], "idempotencyKey": new_key()} for _ in range(2)]})
+                self.assertEqual(len(self.run_queue()), 1)
+                self.assertEqual(self.queue()[-2:], ["done", "rejected"])
 
 
 if __name__ == "__main__":

@@ -63,6 +63,8 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 **写入闸（所有改微信的 POST）**：`/v1/messages/text`、`/v1/groups`、`/v1/sessions/pin`、`/v1/contacts/remark`、`/v1/contacts/labels`、`/v1/contacts/phone`（别名 `/phones`）、`/v1/labels`、`/v1/sessions/mute`、`/v1/messages/text-at` 一律：完整 key → 参数校验（400，不占额度）→ 同 key 不同内容 409 → `agentx_admin` 闸 → 执行 → 写账本。闸的结果：写入暂停，或者登录账号不是 `config.json` 里的 `ownerWxid`（没填也算）423；超额/限速 429 + `Retry-After`；缺 `Idempotency-Key` 400。`agentx_admin` 加载失败时所有写接口 503（fail closed）。`bridge_worker` 在界面写和发消息前再查一次 `state\WRITES_PAUSED`。
 
+**写队列**：`POST /v1/jobs`（完整 key）收 `send`、`pin`、`remark`、`labels`、`phone`、`labelCreate`。写入总闸关着时返回 503，不存。总闸开着时返回 202 并存在本机，重启后还在；轮到执行时才过上面的闸：暂停中或账号不对就留着，条件恢复后自动执行；到了每日上限的那条记为 `rejected`，不再执行。`GET /v1/jobs?status=queued` 查看，`POST /v1/jobs/control {"action":"cancel"}` 取消全部排队的，加 `id`、`batch` 或 `lane` 只取消一部分。
+
 每日上限按伦敦时间零点重新计，`config.json` 的 `agentxAdmin` 里可以改：
 
 | 设置 | 默认 | 算哪些写入 |

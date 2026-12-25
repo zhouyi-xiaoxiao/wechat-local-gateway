@@ -2374,7 +2374,7 @@ class GatewayState:
                 "contactsSnapshot": read_ready,
                 "searchReindex": indexer is not None,
                 "writesKillSwitch": admin is not None,
-                "jobs": admin is not None,
+                "jobs": admin is not None and self.allow_legacy_ui_writes,
                 "agentxUiModule": agentx_ui_present,
                 "admissionControl": "agentx-admin" if admin is not None else "unavailable-writes-refused",
                 "userCommandOnly": {

@@ -1348,6 +1348,11 @@ class AdminService:
                                                   header_key if len(items) == 1 else None))
             except ValueError as exc:
                 raise ValueError(f"job {index}: {exc}") from exc
+        if not getattr(self.app, "allow_legacy_ui_writes", True):
+            # A job stored now would go out by itself once the owner turns writes on.
+            return 503, {"error": "Native UI writes are disabled (allowLegacyUiWrites=false)",
+                         "status": "failed_retryable", "stage": "backend_gate",
+                         "dispatchAttempted": False}
         now = self.clock()
         out, created, conflicts = [], 0, 0
         with self.store.tx(immediate=True) as db:

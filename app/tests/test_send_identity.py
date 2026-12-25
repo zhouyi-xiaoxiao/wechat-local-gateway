@@ -370,7 +370,12 @@ class PersonalSendTests(SendIdentityCase):
             self.assertEqual(ui.sent, [("wxid_a", "hello")])
 
     def test_receiver_known_only_from_the_session_list_must_not_share_its_name(self):
-        """No contact row: the name comes from the session, and search would list the friend."""
+        """No contact row.  wechatauto-replica 1.1.9 then has no name for the receiver and answers
+        with the id, so the send is refused; the name check is for a version that does know one."""
+        db = self.profile([("wxid_b", "", "小张", "", FRIEND)], sessions=["wxid_a"])
+        db.get_nickname = lambda username: username
+        with self.assertRaisesRegex(ValueError, "no exact searchable display name"):
+            bridge.resolve_send_target(db, "wxid_a")
         for nickname, remark, refused in (("小张", "", True), ("小张", "李四（客户）", True), ("小王", "", False)):
             with self.subTest(nickname=nickname, remark=remark):
                 db = self.profile([("wxid_b", "", nickname, remark, FRIEND)], sessions=["wxid_a"])
