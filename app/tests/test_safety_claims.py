@@ -426,8 +426,12 @@ class JobQueueTests(SafetyCase):
                 self.serve(self.ON)
                 self.assertEqual(self.call("/v1/jobs", job)[0], 202)
                 self.serve(self.OFF)
-                self.assertEqual(self.run_queue(), [])
-                self.assertEqual(self.queue()[-1], "queued")
+                # a job that was tried and failed comes up again after a few seconds: look well past that
+                for later in (0, 60, 120, 180):
+                    self.app.admin.clock = lambda later=later: time.time() + later
+                    self.assertEqual(self.run_queue(), [])
+                    waiting = self.call("/v1/jobs")[1]["data"][-1]
+                    self.assertEqual((waiting["status"], waiting["attempts"]), ("queued", 0))
                 # refused again under the same key, the answer says the first one is still there
                 status, answer, _, _ = self.call("/v1/jobs", job)
                 self.assertEqual(status, 503)
