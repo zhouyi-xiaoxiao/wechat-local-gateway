@@ -244,6 +244,16 @@ class MasterSwitchTests(SafetyCase):
                 # mute first looks its user command up in the local database
                 self.assertEqual(ops, ["agentx_command_check"] if path == "/v1/sessions/mute" else [])
 
+    def test_switch_off_fails_an_accepted_async_send_for_good(self):
+        """``Prefer: respond-async`` answers 202 first; the send then fails and is not kept for later."""
+        self.serve({})
+        body, key = WRITES["/v1/messages/text"][0], new_key()
+        with mock.patch.object(gateway.threading.Thread, "start", gateway.threading.Thread.run):
+            record = self.app.send_text(body["receiver"], body["text"], key,
+                                        expected_sha256=body["textSha256"], respond_async=True)
+        self.assertEqual(self.app.archive.get_send(key)["status"], "failed_retryable", record)
+        self.assertEqual(self.ops, [])
+
     def test_switch_on_lets_the_same_requests_through(self):
         self.allow_social()
         self.serve({"allowLegacyUiWrites": True, **self.LIMITS_OFF})
@@ -413,6 +423,11 @@ class JobQueueTests(SafetyCase):
                 self.serve(self.OFF)
                 self.assertEqual(self.run_queue(), [])
                 self.assertEqual(self.queue()[-1], "queued")
+                # refused again under the same key, the answer says the first one is still there
+                status, answer, _, _ = self.call("/v1/jobs", {"kind": "send", "receiver": "wxid_a",
+                                                              "text": f"hi {cancel}"})
+                self.assertEqual(status, 503)
+                self.assertIn("jobs queued earlier are kept", answer["error"])
                 if cancel:
                     self.assertEqual(self.call("/v1/jobs/control", {"action": "cancel"})[1]["affected"], 1)
                 self.serve(self.ON)
@@ -425,6 +440,10 @@ class JobQueueTests(SafetyCase):
         self.assertEqual(self.call("/v1/jobs", self.ALL)[0], 202)
         self.assertEqual(self.run_queue(), [])
         self.assertEqual(self.queue(), ["queued"] * len(QUEUED))
+        # a message to your own File Transfer Assistant does not wait, as when sent directly
+        self.call("/v1/jobs", {"kind": "send", "receiver": "filehelper", "text": "note"})
+        self.assertEqual(self.run_queue(), ["send_text"])
+        self.assertEqual(self.queue(), ["queued"] * len(QUEUED) + ["done"])
         self.call("/v1/admin/writes", {"paused": False})
         self.assertEqual(len(self.run_queue()), len(QUEUED))
 

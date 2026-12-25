@@ -37,12 +37,12 @@
 |---|---|---|
 | 只有本机能连 | `bind` 只接受 `127.0.0.1`，写成别的网关不启动 | `LoopbackOnlyTests` |
 | 默认只读 | 没有 `config.json`、没写 `allowLegacyUiWrites`、照抄示例配置，都不能写微信；只有 JSON 的 `true` 才算打开 | `ReadOnlyByDefaultTests` |
-| 写入总闸 | `allowLegacyUiWrites` 关着时，11 个写接口、写队列 `POST /v1/jobs` 和会试填备注的检查接口都返回 503，不碰微信窗口，也不会先存下来 | `MasterSwitchTests` |
+| 写入总闸 | `allowLegacyUiWrites` 关着时，11 个写接口、写队列 `POST /v1/jobs` 和会试填备注的检查接口都返回 503，不碰微信窗口，也不会留到以后执行。带 `Prefer: respond-async` 的发消息先回 202，随后记为失败，同样不会发 | `MasterSwitchTests`、`JobQueueTests` |
 | 只认你填的账号 | 登录的账号不是 `ownerWxid`，或者没填，写入返回 423 | `OwnerAccountTests` |
 | 只读密钥不能写 | 用只读密钥调写接口返回 403 | `ReadOnlyKeyTests` |
 | 每日上限 | 到了上限返回 429，并告诉你多久以后再试；上限不能设成 0 或负数来取消 | `DailyLimitTests` |
 | 随时能全停 | `POST /v1/admin/writes`，正文 `{"paused": true, "reason": "…"}`（读写密钥）：所有写接口返回 423，直到你恢复（`"paused": false`）；发给自己“文件传输助手”的文字不受影响 | `PauseTests` |
-| 写队列也要过这几关 | 总闸开着时，`POST /v1/jobs` 先收下（202），轮到执行时再查：暂停中，或者登录的账号不对，就留着不执行，**条件恢复后会自动接着执行**；到了每日上限的那条作废。关总闸之前排着的也会留到重新打开。不想要的，用 `POST /v1/jobs/control`，正文 `{"action": "cancel"}`（读写密钥）全部取消 | `JobQueueTests` |
+| 写队列也要过这几关 | 总闸开着时，`POST /v1/jobs` 先收下（202），轮到执行时再查：暂停中，或者登录的账号不对，就留着不执行，**条件恢复后（包括后来才填对 `ownerWxid`）会自动接着执行**；暂停时，发给自己“文件传输助手”的照发；到了每日上限的那条作废。关总闸之前排着的也会留到重新打开。不想要的，用 `POST /v1/jobs/control`，正文 `{"action": "cancel"}`（读写密钥）全部取消 | `JobQueueTests` |
 | 不发给重名的人 | 发送前核对打开的是不是对方的聊天。标题也可能是别人的（重名、昵称相同）时，重新从会话列表或搜索里点进去；还分不清就不发。少数情况防不住，见“已知限制” | `app/tests/test_send_identity.py` |
 
 这些测试用的是假的微信窗口和假数据库，没有拿真微信逐条验证。
@@ -128,7 +128,7 @@ npm ci
 ```shell
 python -m pip install -r requirements-test.txt
 cd app
-python -m unittest discover -s tests      # 734 条
+python -m unittest discover -s tests      # 735 条
 npm ci
 node tests/test-mcp-behavior.mjs          # MCP 服务器，9 个场景
 cd ..
@@ -156,7 +156,7 @@ python -m unittest discover -s tests      # 自检程序，126 条
 
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 
-Writes are off after installation. To turn them on, set `allowLegacyUiWrites` to `true` and put your own account id (`username` from `GET /v1/self`) in `ownerWxid`. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends; cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
+Writes are off after installation. To turn them on, set `allowLegacyUiWrites` to `true` and put your own account id (`username` from `GET /v1/self`) in `ownerWxid`. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends (messages to your own File Transfer Assistant are sent even while paused); cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
 
 Tests need neither WeChat nor Windows: `python -m pip install -r requirements-test.txt`, then `python -m unittest discover -s tests` in `app` and again in the repository root. GitHub Actions runs them on Windows and Ubuntu.
 

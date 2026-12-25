@@ -16,7 +16,7 @@ Unofficial project. Automating a personal WeChat account may break WeChat's term
 - Base URL `http://127.0.0.1:3211`; send the key as `Authorization: Bearer <key>` or `X-API-Key`. Call `GET /v1/capabilities` first.
 - `read-api-key.txt` can only read. `api-key.txt` can also write. Give agents the read-only key unless they must write.
 - Writes need `allowLegacyUiWrites: true` and the owner's account id in `ownerWxid`, both in `config.json`. Otherwise they return 503 or 423.
-- `POST /v1/jobs` queues writes. It returns 503 while writes are off. Jobs queued while writes are paused, or while another account is logged in, run by themselves once that ends; cancel with `POST /v1/jobs/control` and `{"action": "cancel"}`.
+- `POST /v1/jobs` queues writes. It returns 503 while writes are off. Jobs queued while writes are paused, or while another account is logged in, run by themselves once that ends (messages to `filehelper` do not wait for a pause to end); cancel with `POST /v1/jobs/control` and `{"action": "cancel"}`.
 - `POST /v1/messages/text` needs `Idempotency-Key` and `X-Text-SHA256`; a group also needs `confirmation`.
 - The MCP server is `app/src/mcp-server.mjs` (stdio). Its only write tool is `wechat_send_text`.
 - Daily limits answer 429 with `Retry-After`: 20 messages, 200 contact edits, 120 pin or mute changes by default.

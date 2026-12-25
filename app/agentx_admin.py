@@ -1350,7 +1350,8 @@ class AdminService:
                 raise ValueError(f"job {index}: {exc}") from exc
         if not getattr(self.app, "allow_legacy_ui_writes", True):
             # A job stored now would go out by itself once the owner turns writes on.
-            return 503, {"error": "Native UI writes are disabled (allowLegacyUiWrites=false)",
+            return 503, {"error": "Native UI writes are disabled (allowLegacyUiWrites=false); nothing was "
+                                  "queued now, jobs queued earlier are kept (see GET /v1/jobs)",
                          "status": "failed_retryable", "stage": "backend_gate",
                          "dispatchAttempted": False}
         now = self.clock()
