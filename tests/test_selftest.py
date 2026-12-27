@@ -415,8 +415,9 @@ class RunnerTests(PathsMixin, unittest.TestCase):
         self.assertFalse(state["summaryPush"]["pushed"])
 
     def test_master_switch_off_sends_nothing(self):
-        # missing, off, quoted or broken: only JSON true opens the switch
-        for text in (None, "{}", '{"allowLegacyUiWrites": false}', '{"allowLegacyUiWrites": "true"}', "{broken"):
+        # off, quoted or broken: writes are on by default, anything but a missing
+        # key or JSON true keeps the self-test from sending
+        for text in ('{"allowLegacyUiWrites": false}', '{"allowLegacyUiWrites": "true"}', "{broken"):
             with self.subTest(config=text):
                 for path in (st.SELFTEST_PATH, st.ATTEMPT_PATH, st.GATEWAY_CONFIG_PATH):
                     path.unlink(missing_ok=True)
@@ -484,6 +485,7 @@ class RunnerTests(PathsMixin, unittest.TestCase):
             self.assertEqual(state["features"][key]["status"], "pass")
 
     def test_wrong_account_blocks_writes(self):
+        st.GATEWAY_CONFIG_PATH.write_text(json.dumps({"allowLegacyUiWrites": True, "ownerWxid": OWNER}), encoding="utf-8")
         bridge = FakeBridge(self, overrides={"self": st.BridgeResult(ok=True, data={"username": "wxid_other"})})
         self.make(bridge=bridge).run()
         state = self.state()
@@ -552,7 +554,7 @@ class RunnerTests(PathsMixin, unittest.TestCase):
                                               "safeTargets": {"send_at": "a@chatroom", "bogus": 1}}))
         cfg = st.load_config(st.CONFIG_PATH)
         self.assertEqual(cfg["gatewayUrl"], st.GATEWAY_URL)
-        self.assertEqual(cfg["ownerWxid"], OWNER)
+        self.assertEqual(cfg["ownerWxid"], "")  # gateway names no owner: the logged-in account is
         self.assertEqual(cfg["safeTargets"]["send_at"], "a@chatroom")
         self.assertNotIn("bogus", cfg["safeTargets"])
         # the owner is whoever the gateway's own config.json names

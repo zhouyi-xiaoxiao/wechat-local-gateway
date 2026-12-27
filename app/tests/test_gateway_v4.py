@@ -272,7 +272,7 @@ class GatewayV4Tests(unittest.TestCase):
         )
 
     def test_send_refused_at_backend_gate_when_ui_writes_disabled(self):
-        state = gateway.GatewayState({"bind": "127.0.0.1", "port": 3211})
+        state = gateway.GatewayState({"bind": "127.0.0.1", "port": 3211, "allowLegacyUiWrites": False})
         state.phase = "connected"
         self.assertFalse(state.allow_legacy_ui_writes)
         calls = []

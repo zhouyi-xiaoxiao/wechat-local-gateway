@@ -4,7 +4,7 @@
 
 > English summary below.
 
-把 **Windows 上已登录的微信 4.x 桌面版** 包装成一个只在本机可访问的 REST + MCP 接口，让你自己的脚本或任何支持 MCP 的 AI 助手能**读取**聊天、联系人、群成员、历史消息和附件元数据；你打开写入以后，还能**发送文本**、改备注、置顶等。
+把 **Windows 上已登录的微信 4.x 桌面版** 包装成一个只在本机可访问的 REST + MCP 接口，让你自己的脚本或任何支持 MCP 的 AI 助手能**读取**聊天、联系人、群成员、历史消息和附件元数据；默认就能**发送文本**、改备注、置顶等，也可以把写入关掉，只保留读取。
 
 底层使用社区库 [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica)（SQLCipher 本地库读取 + UIA 界面自动化）。本项目在它之上加了：本机鉴权（读写 / 只读两把密钥）、幂等发送账本、发送后回读确认、限速和每日配额、写入总闸、自检、MCP 服务器。
 
@@ -31,14 +31,14 @@
 
 ## 写入的限制
 
-装好后默认只能读。打开写入以后，每个写请求还要过下面几道关。除最后一条外，测试都在 `app/tests/test_safety_claims.py`。
+装好后默认可以写，也可以关掉写入变成只读。每个写请求都要过下面几道关。除最后一条外，测试都在 `app/tests/test_safety_claims.py`。
 
 | 限制 | 具体行为 | 测试 |
 |---|---|---|
 | 只有本机能连 | `bind` 只接受 `127.0.0.1`，写成别的网关不启动 | `LoopbackOnlyTests` |
-| 默认只读 | 没有 `config.json`、没写 `allowLegacyUiWrites`、照抄示例配置，都不能写微信；只有 JSON 的 `true` 才算打开 | `ReadOnlyByDefaultTests` |
+| 默认可以写 | 没有 `config.json`、没写 `allowLegacyUiWrites`、照抄示例配置，都可以发消息；只有 JSON 的 `false` 才关掉写入 | `WritesOnByDefaultTests` |
 | 写入总闸 | `allowLegacyUiWrites` 关着时，11 个写接口、写队列 `POST /v1/jobs` 和会试填备注的检查接口都返回 503，不碰微信窗口，也不会留到以后执行。带 `Prefer: respond-async` 的发消息先回 202，随后记为失败，同样不会发 | `MasterSwitchTests`、`JobQueueTests` |
-| 只认你填的账号 | 登录的账号不是 `ownerWxid`，或者没填，写入返回 423 | `OwnerAccountTests` |
+| 只认你的账号 | 填了 `ownerWxid` 时，登录的账号不是它，写入返回 423；`ownerWxid` 留空时，这台电脑上当前登录的账号就是主人 | `OwnerAccountTests` |
 | 只读密钥不能写 | 用只读密钥调写接口返回 403 | `ReadOnlyKeyTests` |
 | 每日上限 | 到了上限返回 429，并告诉你多久以后再试；上限不能设成 0 或负数来取消 | `DailyLimitTests` |
 | 随时能全停 | `POST /v1/admin/writes`，正文 `{"paused": true, "reason": "…"}`（读写密钥）：所有写接口返回 423，直到你恢复（`"paused": false`）；发给自己“文件传输助手”的文字不受影响 | `PauseTests` |
@@ -61,7 +61,7 @@ git clone https://github.com/zhouyi-xiaoxiao/wechat-local-gateway.git
 cd wechat-local-gateway
 py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
-copy config.example.json config.json   # 要写入的话，填 ownerWxid 并打开 allowLegacyUiWrites
+copy config.example.json config.json   # 示例已打开发消息；不想让它写微信，把 allowLegacyUiWrites 改成 false
 ```
 
 `config.json` 字段：
@@ -71,11 +71,15 @@ copy config.example.json config.json   # 要写入的话，填 ownerWxid 并打�
 | `bind` / `port` | 只能是 `127.0.0.1`；默认端口 `3211` |
 | `weixinExecutable` | 只能是默认安装位置 `C:\Program Files\Tencent\Weixin\Weixin.exe`，写成别的网关不启动 |
 | `keepWeixinRunning` | 微信退出时是否自动拉起 |
-| `allowLegacyUiWrites` | 写入总闸：是否允许通过界面自动化写入（发消息等）。**默认 `false`=只读**，确认读取正常后再改成 `true`（不要加引号） |
-| `ownerWxid` | 你自己的微信内部 id，就是 `GET /v1/self` 返回的 `username`。**不填就不能写入** |
+| `allowLegacyUiWrites` | 写入总闸：是否允许通过界面自动化写入（发消息等）。**默认打开**（没写这个字段也算打开）；不想让它写微信就改成 `false`（不要加引号） |
+| `ownerWxid` | 可选。你自己的微信内部 id，就是 `GET /v1/self` 返回的 `username`。填了以后，只有登录的是这个账号才能写入；留空时以当前登录的账号为准 |
 | `agentxAdmin.sendDailyLimit` | 每天最多发几条消息，默认 20；发给自己“文件传输助手”的不算 |
 | `agentxAdmin.contactDailyLimit` | 每天最多改几次备注、标签、电话，默认 200，两次之间至少隔 8 秒 |
 | `agentxAdmin.pinDailyLimit` | 每天最多置顶、免打扰几次，默认 120 |
+
+**从 1.0.x 升级**：1.0.x 里没写 `allowLegacyUiWrites` 的 `config.json`（包括第一次启动自动生成的那份）原来是只读的，升级到 1.1.0 后会变成可以写。想继续只读，升级后在 `config.json` 里加上 `"allowLegacyUiWrites": false` 再重启。照抄过 1.0.x 示例配置的，里面已经写了 `false`，不受影响。
+
+`ownerWxid` 留空时，主人就是当前登录的账号：如果在这台电脑上换了另一个微信账号登录，之后的写入（包括之前排队、后来才执行的）会以新登录的账号发出。要锁定某一个账号，就填上它的 `ownerWxid`。 升级前如果写入开着但没填 `ownerWxid`，以前因为账号对不上而一直排队的任务，升级后可能自动执行；升级前先用 `GET /v1/jobs?status=queued` 看一眼，不想要的用 `POST /v1/jobs/control` 正文 `{"action": "cancel"}` 取消。
 
 每日上限按伦敦时间的零点重新计。建群没有每日上限，但每次都要带 `confirmation: "EXECUTE"`。加好友和邀请进群另有自己的开关、名单和上限，默认关着，见 `docs/API.md`。改完 `config.json` 要重启网关。
 
@@ -98,6 +102,18 @@ curl.exe -H "Authorization: Bearer $k" http://127.0.0.1:3211/v1/status
 curl.exe -H "Authorization: Bearer $k" "http://127.0.0.1:3211/v1/chats?limit=5"
 ```
 
+发一条消息给自己的“文件传输助手”（用读写密钥 `api-key.txt`）：
+
+```powershell
+$w = (Get-Content -Raw .\api-key.txt).Trim()
+$text = "gateway test"
+$sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace("-", "").ToLower()
+$body = [Text.Encoding]::UTF8.GetBytes((@{ receiver = "filehelper"; text = $text; textSha256 = $sha } | ConvertTo-Json -Compress))
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:3211/v1/messages/text -Headers @{ Authorization = "Bearer $w"; "Idempotency-Key" = "send-test-0001-filehelper"; "X-Text-SHA256" = $sha } -ContentType "application/json; charset=utf-8" -Body $body
+```
+
+返回里 `status` 为 `verified` 表示已发出并回读确认。发到群（`…@chatroom`）时正文还要写 `confirmation`，说明是谁同意发的。同一个 `Idempotency-Key` 重复提交不会再发一次。 `Idempotency-Key` 要 16 到 200 个字符；重试同一条消息时沿用原来的 key。刚启动、第一次登录检查还没完成时返回 423，稍等再试。
+
 想开机自动运行：在“任务计划程序”里新建任务，触发器选“登录时”，操作运行 `app\start-gateway.ps1`，并勾选“只在用户登录时运行”。
 
 ### 接入 AI（MCP）
@@ -107,7 +123,7 @@ cd app
 npm ci
 ```
 
-在你的 MCP 客户端里添加一个 stdio 服务器：命令 `node`，参数 `<项目路径>\app\src\mcp-server.mjs`，环境变量 `WECHAT_GATEWAY_URL=http://127.0.0.1:3211`、`WECHAT_GATEWAY_API_KEY=<只读或读写密钥>`。之后 AI 就能调用 `wechat_status`、`wechat_list_chats`、`wechat_read_history` 等工具；能写微信的只有 `wechat_send_text`，要用读写密钥，而且要先打开写入。一个常见用法：每天让 AI 读取指定群/私聊的增量消息，生成摘要和待办。
+在你的 MCP 客户端里添加一个 stdio 服务器：命令 `node`，参数 `<项目路径>\app\src\mcp-server.mjs`，环境变量 `WECHAT_GATEWAY_URL=http://127.0.0.1:3211`、`WECHAT_GATEWAY_API_KEY=<只读或读写密钥>`。之后 AI 就能调用 `wechat_status`、`wechat_list_chats`、`wechat_read_history` 等工具；能写微信的只有 `wechat_send_text`，要用读写密钥，写入被关掉时它也会被拒绝。一个常见用法：每天让 AI 读取指定群/私聊的增量消息，生成摘要和待办。
 
 ### 从另一台电脑访问
 
@@ -119,7 +135,7 @@ npm ci
 .\.venv\Scripts\python.exe app\selftest.py --no-writes
 ```
 
-自检需要微信已登录。它会读一遍数据，再在微信窗口里把各个写入界面打开、取消，不改任何东西。不加 `--no-writes` 时，还会往**你自己的“文件传输助手”**发一条文字（经网关，所以网关要在跑）和一个小文件，结果或微信版本和上次不同时再发一条结果摘要；`allowLegacyUiWrites` 没打开时都不发。
+自检需要微信已登录。它会读一遍数据，再在微信窗口里把各个写入界面打开、取消，不改任何东西。不加 `--no-writes` 时，还会往**你自己的“文件传输助手”**发一条文字（经网关，所以网关要在跑）和一个小文件，结果或微信版本和上次不同时再发一条结果摘要；`allowLegacyUiWrites` 设成 `false` 时都不发。
 
 ## 测试
 
@@ -128,14 +144,14 @@ npm ci
 ```shell
 python -m pip install -r requirements-test.txt
 cd app
-python -m unittest discover -s tests      # 735 条
+python -m unittest discover -s tests      # 736 条
 npm ci
 node tests/test-mcp-behavior.mjs          # MCP 服务器，9 个场景
 cd ..
 python -m unittest discover -s tests      # 自检程序，126 条
 ```
 
-1.0.1 在 macOS（Python 3.12.16，Node.js 26.14）上跑过：0 条失败，2 条跳过。跳过的一条要装 `wechatauto-replica`，另一条要一个不在本仓库里的代理脚本。推送到 main 和每个 PR，GitHub Actions 会在 Windows 和 Ubuntu 上用 Python 3.12 和 Node.js 24 各跑一遍，结果见页首的标记。
+1.1.0 在 macOS（Python 3.12.16，Node.js 26.14）上跑过：0 条失败，2 条跳过。跳过的一条要装 `wechatauto-replica`，另一条要一个不在本仓库里的代理脚本。推送到 main 和每个 PR，GitHub Actions 会在 Windows 和 Ubuntu 上用 Python 3.12 和 Node.js 24 各跑一遍，结果见页首的标记。
 
 ## 已知限制
 
@@ -152,11 +168,11 @@ python -m unittest discover -s tests      # 自检程序，126 条
 
 ## English summary
 
-**WeChat Local Gateway** exposes a logged-in **WeChat 4.x for Windows** desktop client as a loopback-only REST + MCP API, so your own scripts or AI agents can read chats, contacts, group members, history and attachment metadata, and, once you turn writes on, send text messages and manage remarks, labels and pins. It builds on the community library [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica) and adds API-key auth (read/write and read-only keys), an idempotent send ledger with read-back verification, rate limits, a global write switch, a self-test and an MCP server.
+**WeChat Local Gateway** exposes a logged-in **WeChat 4.x for Windows** desktop client as a loopback-only REST + MCP API, so your own scripts or AI agents can read chats, contacts, group members, history and attachment metadata, and, with writes on by default, send text messages and manage remarks, labels and pins. It builds on the community library [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica) and adds API-key auth (read/write and read-only keys), an idempotent send ledger with read-back verification, rate limits, a global write switch, a self-test and an MCP server.
 
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 
-Writes are off after installation. To turn them on, set `allowLegacyUiWrites` to `true` and put your own account id (`username` from `GET /v1/self`) in `ownerWxid`. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends (messages to your own File Transfer Assistant are sent even while paused); cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
+Writes are on after installation, so sending text works once WeChat is logged in. To make the gateway read-only, set `allowLegacyUiWrites` to `false`. If you fill in `ownerWxid` with your own account id (`username` from `GET /v1/self`), writes are refused whenever another account is logged in; left empty, the account logged in on this PC is the owner. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends (messages to your own File Transfer Assistant are sent even while paused); cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
 
 Tests need neither WeChat nor Windows: `python -m pip install -r requirements-test.txt`, then `python -m unittest discover -s tests` in `app` and again in the repository root. GitHub Actions runs them on Windows and Ubuntu.
 

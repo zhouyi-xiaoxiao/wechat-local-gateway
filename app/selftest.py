@@ -29,7 +29,7 @@ to the owner's own ``filehelper``:
 Results go to ``state/selftest.json`` (contract schema 1).  A build whose file
 round trip passed is added to ``native-files/state/uia-verified-builds.json``
 (images false).  Both writes are skipped (status ``skip``) while
-``allowLegacyUiWrites`` in ``config.json`` is not ``true`` or
+``allowLegacyUiWrites`` in ``config.json`` is ``false`` or
 ``state/WRITES_PAUSED`` exists.
 A one-line summary is pushed to filehelper only when ``overall`` or the build
 changed compared with what was last pushed (``lastPushed``), and never after an
@@ -432,12 +432,19 @@ def ui_writes_off() -> str | None:
     """Why the master write switch forbids the two writes, or None when it is on.
 
     The file round trip calls the bridge directly, so the gateway cannot refuse
-    it.  Same rule as gateway.py: only JSON true opens the switch.
+    it.  Same rule as gateway.py: on unless config.json says JSON false.
     """
+    if not GATEWAY_CONFIG_PATH.exists():
+        return None  # writes are on by default
     config = read_json(GATEWAY_CONFIG_PATH)
-    if isinstance(config, dict) and config.get("allowLegacyUiWrites") is True:
+    if not isinstance(config, dict):
+        return "UI writes are off (config.json cannot be read; allowLegacyUiWrites unknown)"
+    value = config.get("allowLegacyUiWrites", True)
+    if value is True:
         return None
-    return "UI writes are off (allowLegacyUiWrites is not true in config.json)"
+    if value is False:
+        return "UI writes are off (allowLegacyUiWrites is false in config.json)"
+    return "UI writes are off (allowLegacyUiWrites in config.json is not a JSON boolean)"
 
 
 # --------------------------------------------------------------------------
@@ -482,7 +489,8 @@ def gateway_owner_wxid() -> str:
     config = config if isinstance(config, dict) else {}
     admin = config.get("agentxAdmin")
     admin = admin if isinstance(admin, dict) else {}
-    return str(config.get("ownerWxid") or admin.get("ownerWxid") or OWNER_WXID)
+    # Left empty, the gateway treats the logged-in account as the owner.
+    return str(config.get("ownerWxid") or admin.get("ownerWxid") or "")
 
 
 def read_weixin_build() -> str | None:
@@ -1033,7 +1041,7 @@ class SelfTest:
         contacts = call("contacts", {"limit": 5}, timeout=90)
         chats = call("chats", {"limit": 5}, timeout=90)
         problems = []
-        if own != self.config["ownerWxid"]:
+        if not own or (self.config["ownerWxid"] and own != self.config["ownerWxid"]):
             problems.append("self is not the owner account" if own else f"self failed: {self_res.get('error')}")
         for name, res in (("contacts", contacts), ("chats", chats)):
             rows = _rows(res.data) if res.ok else None
@@ -1041,7 +1049,8 @@ class SelfTest:
                 problems.append(f"{name}: {res.get('error') or 'no rows'}")
         mark("reads.contacts", "fail" if problems else "pass",
              "; ".join(problems) if problems else "self/contacts/chats ok")
-        owner_ok = own == self.config["ownerWxid"]
+        owner_ok = bool(own) and (not self.config["ownerWxid"] or own == self.config["ownerWxid"])
+        self.detected_self = own
 
         res = call("history_page", {"chatId": FILEHELPER, "limit": 5}, timeout=90)
         rows = _rows(res.data) if res.ok else None
@@ -1459,7 +1468,7 @@ class SelfTest:
 
     def _file_payload(self, staged: dict) -> dict:
         return {"receiver": FILEHELPER, "path": staged["path"], "fileName": staged["name"],
-                "sha256": staged["sha256"], "expectedWxid": self.config["ownerWxid"]}
+                "sha256": staged["sha256"], "expectedWxid": self.config["ownerWxid"] or getattr(self, "detected_self", "")}
 
     def _write_text(self, build, started, run_id, features, mark) -> None:
         if features.get("ui.navigate", {}).get("status") == "fail":

@@ -37,7 +37,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 - `GET /v1/people?q=&username=&limit=20&friendsOnly=0&withStats=1`：联系人画像。`q` 对备注、昵称、微信号、wxid、描述及全拼/首字母做不区分大小写的子串匹配，精确命中排前，再按好友→群→企业微信→其他、最近会话时间排序。每条含 `remark`、`nickName`、`alias`、`description`、`labels`/`labelIds`（`contact.extra_buffer` protobuf 第 30 字段，按 `contact_label` 解析；解不出为 `null`，顶层 `labelsDecoded:false`）、`isFriend`、`isGroup`、`pinned`（`flag & 0x800`）、`muted`、`profile{gender,signature,country,province,city}`、`stats`。`username=` 精确查单人时另给 `commonGroups`（≤30，按最近会话排序）和 `commonGroupCount`。不带 `q`/`username` 时列出全部（可配 `friendsOnly=1`），`matched` 为命中总数。
 - `GET /v1/pins`：全部置顶会话（`flag & 0x800`），按 `lastTime` 降序，含 `stats`、`unread`、`muted`、`sessionHidden`。
-- `GET /v1/unreplied?minHours=2&maxDays=14&includeGroups=1&limit=100`：私聊=最后一条有效消息是对方发的且在 `[minHours, maxDays]` 内（排除公众号、系统号、隐藏会话、从没回过的非好友）；群聊=自己最后一次发言之后有人 @ 我（`atuserlist` 含本人 wxid，或正文含 `@昵称`/`@小示`/本人群昵称）或引用我的消息。每条给 `lastInTime`、`lastOutTime`、`pendingCount`、`mentionsMe`、`lastMessages`（最后 6 条，正文截 300 字）；群另给 `mentionKinds`（at/text/quote）和 `mentions`。顶层 `complete`、`skipped`（各类排除计数）。
+- `GET /v1/unreplied?minHours=2&maxDays=14&includeGroups=1&limit=100`：私聊=最后一条有效消息是对方发的且在 `[minHours, maxDays]` 内（排除公众号、系统号、隐藏会话、从没回过的非好友）；群聊=自己最后一次发言之后有人 @ 我（`atuserlist` 含本人 wxid，或正文含 `@昵称`/本人群昵称）或引用我的消息。每条给 `lastInTime`、`lastOutTime`、`pendingCount`、`mentionsMe`、`lastMessages`（最后 6 条，正文截 300 字）；群另给 `mentionKinds`（at/text/quote）和 `mentions`。顶层 `complete`、`skipped`（各类排除计数）。
 - `GET /v1/stats?chatId=`：单会话统计 `{chatId, stats, data:{chatId:stats}}`；不给 `chatId` 返回全部会话 `{data:{chatId:stats}, count}`（约 4 秒）。`stats` 字段：`n,nSelf,n30,n30Self,n90,n90Self,n365,n365Self,first,last,lastIn,lastOut,lastFromSelf,lastType`（时间为 Unix 秒，未知为 0；无消息时 `lastFromSelf:null`）。
 - `GET /v1/history` 的 `chatId` 模式现在跨全部分库按 `sort_seq` 合并（以前只读一个分库，往前翻会漏掉更早年份的分库）。`cursor=`（往后翻）语义不变；新增 `beforeSeq=`：返回 `sort_seq < beforeSeq` 的 `limit` 条（降序），带 `prevCursor`（下一次的 `beforeSeq`）和 `hasMore`。不带游标的最新页也给 `prevCursor`。
 
@@ -61,7 +61,7 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 
 模块：`agentx_admin.py`、`agentx_events.py`、`agentx_contacts.py`、`agentx_search.py`、`agentx_ui.py`。`bridge_worker.execute()` 按操作名转发，模块缺失只影响自己的接口。
 
-**写入闸（所有改微信的 POST）**：`/v1/messages/text`、`/v1/groups`、`/v1/sessions/pin`、`/v1/contacts/remark`、`/v1/contacts/labels`、`/v1/contacts/phone`（别名 `/phones`）、`/v1/labels`、`/v1/sessions/mute`、`/v1/messages/text-at` 一律：完整 key → 参数校验（400，不占额度）→ 同 key 不同内容 409 → `agentx_admin` 闸 → 执行 → 写账本。闸的结果：写入暂停，或者登录账号不是 `config.json` 里的 `ownerWxid`（没填也算）423；超额/限速 429 + `Retry-After`；缺 `Idempotency-Key` 400。`agentx_admin` 加载失败时所有写接口 503（fail closed）。`bridge_worker` 在界面写和发消息前再查一次 `state\WRITES_PAUSED`。
+**写入闸（所有改微信的 POST）**：`/v1/messages/text`、`/v1/groups`、`/v1/sessions/pin`、`/v1/contacts/remark`、`/v1/contacts/labels`、`/v1/contacts/phone`（别名 `/phones`）、`/v1/labels`、`/v1/sessions/mute`、`/v1/messages/text-at` 一律：完整 key → 参数校验（400，不占额度）→ 同 key 不同内容 409 → `agentx_admin` 闸 → 执行 → 写账本。闸的结果：写入暂停，或者登录账号不是 `config.json` 里的 `ownerWxid`（`ownerWxid` 留空时以当前登录的账号为准）423；超额/限速 429 + `Retry-After`；缺 `Idempotency-Key` 400。`agentx_admin` 加载失败时所有写接口 503（fail closed）。`bridge_worker` 在界面写和发消息前再查一次 `state\WRITES_PAUSED`。
 
 **写队列**：`POST /v1/jobs`（完整 key）收 `send`、`pin`、`remark`、`labels`、`phone`、`labelCreate`。写入总闸关着时返回 503，不存。总闸开着时返回 202 并存在本机，重启后还在；轮到执行时才过上面的闸：暂停中（发给文件传输助手的除外）或账号不对就留着，条件恢复后自动执行；到了每日上限的那条记为 `rejected`，不再执行。`GET /v1/jobs?status=queued` 查看，`POST /v1/jobs/control {"action":"cancel"}` 取消全部排队的，加 `id`、`batch` 或 `lane` 只取消一部分。
 

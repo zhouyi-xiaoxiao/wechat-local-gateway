@@ -5,7 +5,7 @@
   "keepWeixinRunning": true,
   "weixinExecutable": "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
   "ownerWxid": "",
-  "allowLegacyUiWrites": false,
+  "allowLegacyUiWrites": true,
   "agentxAdmin": {
     "sendDailyLimit": 20,
     "contactDailyLimit": 200,

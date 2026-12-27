@@ -391,7 +391,7 @@ def message_id(chat_id: str, rel: str, local_id: int, generation: int = 0) -> st
 
 
 def _mention_needles(me: str, my_nick: str, room_nick: str) -> tuple:
-    needles = {"@小示"}
+    needles = set()  # the logged-in account nickname and group nickname are added below
     for name in (my_nick, room_nick):
         if name and len(name) >= 2:
             needles.add("@" + name)

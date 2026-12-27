@@ -259,6 +259,8 @@ class KillSwitchTests(Base):
         self.assertIsNone(ad.writes_block_reason(self.home, "send", "filehelper"))
 
     def test_owner_mismatch_freezes_everything(self):
+        self.svc.stop()
+        self.svc = self.make(ownerWxid=OWNER)
         self.app.account = "wxid_someoneelse"
         blocked = self.svc.gate_http("/v1/messages/text", {"receiver": "filehelper", "text": "x"},
                                      "key-owner-mismatch-1", "full")

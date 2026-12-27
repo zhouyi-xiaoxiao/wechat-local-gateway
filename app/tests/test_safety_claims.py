@@ -1,7 +1,7 @@
 """The README's safety claims, checked against the real gateway wiring.
 
     only this computer can connect          LoopbackOnlyTests
-    read-only until you turn writes on      ReadOnlyByDefaultTests
+    writes on unless you turn them off     WritesOnByDefaultTests
     allowLegacyUiWrites stops every write   MasterSwitchTests
     writes need the account you named       OwnerAccountTests
     the read-only key cannot write          ReadOnlyKeyTests
@@ -205,19 +205,23 @@ class LoopbackOnlyTests(SafetyCase):
         self.assertEqual(server.call_args.args[0], ("127.0.0.1", 3211))
 
 
-class ReadOnlyByDefaultTests(SafetyCase):
-    def test_first_start_without_a_config_is_read_only(self):
-        self.assertFalse(self.state(self.load(None)).allow_legacy_ui_writes)
+class WritesOnByDefaultTests(SafetyCase):
+    def test_first_start_without_a_config_allows_writes(self):
+        self.assertTrue(self.state(self.load(None)).allow_legacy_ui_writes)
         # and so is the config.json that the first start leaves behind
         written = json.loads(gateway.CONFIG_PATH.read_text(encoding="utf-8"))
-        self.assertFalse(self.state(written).allow_legacy_ui_writes)
+        self.assertTrue(self.state(written).allow_legacy_ui_writes)
 
-    def test_the_example_config_is_read_only(self):
+    def test_the_example_config_allows_writes(self):
         config = self.load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
-        self.assertIs(config["allowLegacyUiWrites"], False)
+        self.assertIs(config["allowLegacyUiWrites"], True)
+        self.assertTrue(self.state(config).allow_legacy_ui_writes)
+
+    def test_json_false_turns_writes_off(self):
+        config = self.load({"bind": "127.0.0.1", "port": 3211, "allowLegacyUiWrites": False})
         self.assertFalse(self.state(config).allow_legacy_ui_writes)
 
-    def test_only_json_true_turns_writes_on(self):
+    def test_only_json_booleans_are_accepted(self):
         for value in ("false", "true", "0", "", 0, 1, None, [True]):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(ValueError, "allowLegacyUiWrites"):
@@ -237,7 +241,7 @@ class MasterSwitchTests(SafetyCase):
 
     def test_switch_off_refuses_every_write_route(self):
         self.allow_social()
-        self.serve(self.LIMITS_OFF)
+        self.serve({"allowLegacyUiWrites": False, **self.LIMITS_OFF})
         for path, (body, _) in WRITES.items():
             with self.subTest(path=path):
                 status, payload, _, ops = self.call(path, body)
@@ -247,7 +251,7 @@ class MasterSwitchTests(SafetyCase):
 
     def test_switch_off_fails_an_accepted_async_send_for_good(self):
         """``Prefer: respond-async`` answers 202 first; the send then fails and is not kept for later."""
-        self.serve({})
+        self.serve({"allowLegacyUiWrites": False})
         body, key = WRITES["/v1/messages/text"][0], new_key()
         status, answer, _, _ = self.call("/v1/messages/text", body,
                                          **{"Idempotency-Key": key, "Prefer": "respond-async"})
@@ -268,7 +272,7 @@ class MasterSwitchTests(SafetyCase):
                 self.assertIn(operation, ops)
 
     def test_switch_applies_to_queued_writes(self):
-        off, on = self.state(self.LIMITS_OFF), self.state({"allowLegacyUiWrites": True, **self.LIMITS_OFF})
+        off, on = self.state({"allowLegacyUiWrites": False, **self.LIMITS_OFF}), self.state(self.LIMITS_OFF)
         for kind, payload in QUEUED.items():
             with self.subTest(kind=kind):
                 status, result = off.admin.executors[kind](dict(payload), new_key())
@@ -280,7 +284,7 @@ class MasterSwitchTests(SafetyCase):
     def test_switch_applies_to_the_live_remark_probe(self):
         # live=1 opens a contact's remark dialog, types and cancels
         path = "/v1/contacts/remark/capabilities?live=1&username=wxid_a"
-        self.serve({})
+        self.serve({"allowLegacyUiWrites": False})
         self.assertEqual(self.call(path)[0], 503)
         self.assertEqual(self.ops, [])
         self.app.allow_legacy_ui_writes = True
@@ -289,7 +293,7 @@ class MasterSwitchTests(SafetyCase):
 
     def test_capabilities_say_so(self):
         flags = ("text", "groups", "pin", "remark", "labels", "phone", "labelCreate", "mute", "textAt", "jobs")
-        self.serve({})
+        self.serve({"allowLegacyUiWrites": False})
         payload = self.call("/v1/capabilities")[1]
         self.assertEqual({name: payload["write"][name] for name in flags}, dict.fromkeys(flags, False))
         self.assertFalse(payload["api"]["write"] or payload["api"]["callerCanWrite"])
@@ -301,12 +305,16 @@ class MasterSwitchTests(SafetyCase):
 class OwnerAccountTests(SafetyCase):
     def test_writes_need_the_logged_in_account_to_be_the_configured_one(self):
         self.allow_social()
-        for owner, allowed in (("", False), ("wxid_somebody_else", False), ("wxid_myself", True)):
+        # ownerWxid left empty: the account logged in on this PC is the owner
+        for owner, allowed in (("", True), ("wxid_somebody_else", False), ("wxid_myself", True)):
             self.serve({"allowLegacyUiWrites": True, "ownerWxid": owner,
                         "agentxAdmin": {"contactMinIntervalSeconds": 0}})
             self.app.account = "wxid_myself"
             for path, (body, operation) in WRITES.items():
                 with self.subTest(ownerWxid=owner, path=path):
+                    if "userCommandSeq" in body:
+                        # a user command works once; each owner case brings its own
+                        body = {**body, "userCommandSeq": f"s:1:0:{len(owner) + 1}"}
                     status, payload, _, ops = self.call(path, body)
                     self.assertEqual(status, 200 if allowed else 423, payload)
                     self.assertEqual(operation in ops, allowed)

@@ -740,6 +740,10 @@ class AdminService:
                     settings[key] = value
         if isinstance(config, dict) and config.get("ownerWxid"):
             settings["ownerWxid"] = config["ownerWxid"]
+        # No owner named: the account logged in on this PC is the owner.
+        settings["ownerConfigured"] = bool(
+            (isinstance(config, dict) and config.get("ownerWxid"))
+            or (isinstance(overrides, dict) and overrides.get("ownerWxid")))
         if not ID_RE.fullmatch(str(settings["ownerWxid"])):
             raise ValueError("agentxAdmin.ownerWxid must be one exact wxid")
         settings["contactWriteKinds"] = tuple(
@@ -913,6 +917,16 @@ class AdminService:
         if probe is not None and probe["stale"]:
             return None  # account unknown: the probe is missing or too old
         account = getattr(self.app, "account", None)
+        if not self.settings.get("ownerConfigured", True):
+            # ownerWxid left empty: whoever is logged in on this PC owns the gateway.
+            # A stale probe still freezes writes (above); so does an unknown account.
+            if account:
+                sample = self._db_sample or {}
+                if sample.get("wxid") and sample.get("wxid") != account \
+                        and self.clock() - float(sample.get("sampledTs") or 0) < 900:
+                    return False
+                return True
+            return None
         if account and account != owner:
             return False
         sample = self._db_sample or {}

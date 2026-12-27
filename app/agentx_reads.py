@@ -1012,7 +1012,7 @@ def _group_entry(profile: Profile, room: str, holding, lo: int, hi: int, deadlin
     out_seq = out[0] if out else -1
     me_record = profile.contacts.get(profile.me) or {}
     nick = str(me_record.get("nick_name") or "")
-    needles = {"@小示"}
+    needles = set()  # the logged-in account nickname and group nickname are added below
     if nick:
         needles.add("@" + nick)
     display = profile.room_names(room).get(profile.me)

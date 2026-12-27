@@ -190,7 +190,7 @@ class Wave2GatewayTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_owner_mismatch_freezes_writes(self):
-        server, state = self.serve()
+        server, state = self.serve({"ownerWxid": OWNER})
         state.account = "wxid_someone_else"
         status, payload, _ = self.call(server, "/v1/sessions/pin", {"chatId": "wxid_a", "pinned": True},
                                        idem=self.key())

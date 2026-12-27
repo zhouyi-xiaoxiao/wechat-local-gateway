@@ -1366,9 +1366,9 @@ class GatewayState:
         self._probe_downgrades = 0
         self.send_lock = threading.Lock()
         self.group_lock = threading.Lock()
-        # Master write switch: off unless config.json says JSON true, so a
-        # quoted "false" can never open it.  Every write route checks it.
-        self.allow_legacy_ui_writes = config.get("allowLegacyUiWrites") is True
+        # Writes are on unless config.json says false (1.1.0).  Only a JSON
+        # boolean is accepted, so a quoted "false" can never be misread.
+        self.allow_legacy_ui_writes = config.get("allowLegacyUiWrites", True) is True
         self.send_in_progress = threading.Event()
         self.group_in_progress = threading.Event()
         self.agentx_lock = threading.Lock()
