@@ -679,6 +679,17 @@ class AdminService:
         self._last_watchdog_ts = 0.0
         self._recover_interrupted_jobs()
         self._migrate_pin_class()
+        self._migrate_job_account()
+
+    def _migrate_job_account(self) -> None:
+        """Record which logged-in account a queued job belongs to."""
+        try:
+            with self.store.tx(immediate=True) as db:
+                cols = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+                if "account_wxid" not in cols:
+                    db.execute("ALTER TABLE jobs ADD COLUMN account_wxid TEXT")
+        except sqlite3.Error:
+            LOG.exception("job account migration failed")
 
     def _migrate_pin_class(self) -> None:
         """Fix 2026-10-28: pins/mutes reserved under the contact budget move to their own class."""
@@ -1381,11 +1392,12 @@ class AdminService:
                     else:
                         out.append({**self._job_view(row), "created": False})
                     continue
+                account = getattr(self.app, "account", None) or None
                 cursor = db.execute(
                     "INSERT INTO jobs(key,exec_key,kind,lane,batch,target,payload_json,payload_sha256,"
-                    "status,priority,created_at,updated_ts) VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?)",
+                    "status,priority,created_at,updated_ts,account_wxid) VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?)",
                     (job["key"], job["key"], job["kind"], job["lane"], job["batch"], job["target"],
-                     _json(job["payload"]), job["sha"], job["priority"], iso(now), now),
+                     _json(job["payload"]), job["sha"], job["priority"], iso(now), now, account),
                 )
                 created += 1
                 new = db.execute("SELECT * FROM jobs WHERE id=?", (cursor.lastrowid,)).fetchone()
@@ -1628,6 +1640,8 @@ class AdminService:
                                and self.settings["filehelperExemptWhenPaused"]):
                 wait = min(wait, 5.0)  # resume via the API notifies at once
                 continue
+            if not self._job_account_ok(job):
+                continue
             delay = self._peek_limit(job)
             if delay < 0:
                 self._finish_job(job, "rejected", 429, {"error": "daily send quota exhausted"},
@@ -1639,6 +1653,27 @@ class AdminService:
             self._run_job(job)
             return 0.2
         return wait
+
+    def _job_account_ok(self, job: dict) -> bool:
+        """With ownerWxid empty, a queued job runs only as the account that queued it.
+
+        Jobs stored before this column existed have no account.  They stay
+        queued until cancelled, so an upgrade cannot send them as whoever is
+        logged in now.  A configured ownerWxid already pins the account.
+        """
+        if self.settings.get("ownerConfigured", True):
+            return True
+        recorded = job.get("account_wxid")
+        current = getattr(self.app, "account", None)
+        if not recorded or not current or recorded != current:
+            note = "held: queued before the account was recorded" if not recorded else (
+                "held: logged-in account differs from the account that queued this job")
+            if job.get("note") != note:
+                with self.store.tx(immediate=True) as db:
+                    db.execute("UPDATE jobs SET note=?, updated_ts=? WHERE id=? AND status='queued'",
+                               (note, self.clock(), job["id"]))
+            return False
+        return True
 
     def _run_job(self, job: dict) -> str:
         now = self.clock()
@@ -1663,6 +1698,9 @@ class AdminService:
                 return self._requeue(job, attempts - 1, float(body.get("retryAfterSeconds") or 8),
                                      "rate-limited")
             return self._finish_job(job, "rejected", status, body, counts_as_failure=False)
+        if not self._job_account_ok(job):
+            # The logged-in account changed between the queue check and now.
+            return self._requeue(job, attempts - 1, 2.0, "held: logged-in account changed")
         executor = self.executors.get(job["kind"])
         try:
             if executor is None:

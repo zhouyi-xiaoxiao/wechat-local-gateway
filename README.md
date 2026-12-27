@@ -79,7 +79,7 @@ copy config.example.json config.json   # 示例已打开发消息；不想让它
 
 **从 1.0.x 升级**：1.0.x 里没写 `allowLegacyUiWrites` 的 `config.json`（包括第一次启动自动生成的那份）原来是只读的，升级到 1.1.0 后会变成可以写。想继续只读，升级后在 `config.json` 里加上 `"allowLegacyUiWrites": false` 再重启。照抄过 1.0.x 示例配置的，里面已经写了 `false`，不受影响。
 
-`ownerWxid` 留空时，主人就是当前登录的账号：如果在这台电脑上换了另一个微信账号登录，之后的写入（包括之前排队、后来才执行的）会以新登录的账号发出。要锁定某一个账号，就填上它的 `ownerWxid`。 升级前如果写入开着但没填 `ownerWxid`，以前因为账号对不上而一直排队的任务，升级后可能自动执行；升级前先用 `GET /v1/jobs?status=queued` 看一眼，不想要的用 `POST /v1/jobs/control` 正文 `{"action": "cancel"}` 取消。
+`ownerWxid` 留空时，主人就是当前登录的账号：换了另一个微信账号登录后，新的写入会以新登录的账号发出。要锁定某一个账号，就填上它的 `ownerWxid`。`ownerWxid` 留空时，排队的任务会记下排队时登录的账号，只有还是这个账号登录时才执行；换了账号就继续排队，换回来才执行。升级前已经排队、没有记下账号的任务不会自动执行，用 `GET /v1/jobs?status=queued` 查看，不想要的用 `POST /v1/jobs/control` 正文 `{"action": "cancel"}` 取消。
 
 每日上限按伦敦时间的零点重新计。建群没有每日上限，但每次都要带 `confirmation: "EXECUTE"`。加好友和邀请进群另有自己的开关、名单和上限，默认关着，见 `docs/API.md`。改完 `config.json` 要重启网关。
 
@@ -144,7 +144,7 @@ npm ci
 ```shell
 python -m pip install -r requirements-test.txt
 cd app
-python -m unittest discover -s tests      # 736 条
+python -m unittest discover -s tests      # 738 条
 npm ci
 node tests/test-mcp-behavior.mjs          # MCP 服务器，9 个场景
 cd ..
@@ -156,6 +156,7 @@ python -m unittest discover -s tests      # 自检程序，126 条
 ## 已知限制
 
 - 只支持 Windows 桌面版微信；网页版、Mac 版、手机端都不支持。
+- 网关判断“当前登录的是哪个账号”，依据的是本机最近有数据写入的那个微信账号目录，并不直接看微信窗口里登录的是谁。这台电脑登录过多个微信账号时，刚切换账号后网关可能仍认成上一个账号，这时即使填了 `ownerWxid` 也可能放行。多账号的电脑切换账号后，先暂停写入，再用 `GET /v1/self` 和微信窗口核对是同一个账号。
 - 写入依赖界面自动化：执行时微信窗口会被切换，界面布局变化可能让个别操作失败（网关会返回明确原因，不会伪造“已发送”）。
 - 发错人的风险没有完全消除。知道的有三种：
   - 有人把昵称改成“文件传输助手”，他的聊天正开着，微信又没接住切换聊天的那次点击，或者两秒还没切过去：发给自己“文件传输助手”的消息会进他的聊天。
@@ -172,7 +173,7 @@ python -m unittest discover -s tests      # 自检程序，126 条
 
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 
-Writes are on after installation, so sending text works once WeChat is logged in. To make the gateway read-only, set `allowLegacyUiWrites` to `false`. If you fill in `ownerWxid` with your own account id (`username` from `GET /v1/self`), writes are refused whenever another account is logged in; left empty, the account logged in on this PC is the owner. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends (messages to your own File Transfer Assistant are sent even while paused); cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
+Writes are on after installation, so sending text works once WeChat is logged in. To make the gateway read-only, set `allowLegacyUiWrites` to `false`. If you fill in `ownerWxid` with your own account id (`username` from `GET /v1/self`), writes are refused whenever another account is logged in; left empty, the account logged in on this PC is the owner. The gateway still refuses writes with the read-only key, writes for any other account, and writes over the daily limits (20 messages, 200 contact edits and 120 pin or mute changes by default). Jobs sent to `POST /v1/jobs` while writes are paused, or while another account is logged in, are kept and run once that ends. With `ownerWxid` empty, a queued job runs only while the account that queued it is still logged in (messages to your own File Transfer Assistant are sent even while paused); cancel them with `POST /v1/jobs/control` and `{"action": "cancel"}`. Before a send it checks that the open chat is the requested one, and refuses when it cannot tell two chats with the same title apart (three rare exceptions are listed under 已知限制). The table under 写入的限制 names the test for each of these. The tests use a fake Weixin window; they have not been repeated one by one against a real client.
 
 Tests need neither WeChat nor Windows: `python -m pip install -r requirements-test.txt`, then `python -m unittest discover -s tests` in `app` and again in the repository root. GitHub Actions runs them on Windows and Ubuntu.
 

@@ -683,6 +683,29 @@ class JobQueueTests(Base):
         self.assertEqual(rows["filehelper"]["payload"]["textSha256"], sha("回执"))
 
 
+    def test_empty_owner_holds_job_after_account_switch(self):
+        self.submit([{"kind": "send", "receiver": "wxid_s", "text": "queued on A"}])
+        self.app.account = "wxid_other_account"
+        self.svc.run_pending_once()
+        self.assertEqual(self.app.sent, [])
+        row = self.svc.jobs(limit=10)["data"][0]
+        self.assertEqual(row["status"], "queued")
+        self.assertIn("differs", row["note"] or "")
+        self.app.account = OWNER
+        self.svc.run_pending_once()
+        self.assertEqual(self.app.sent[0][0], "wxid_s")
+
+    def test_empty_owner_holds_job_queued_before_account_was_recorded(self):
+        self.submit([{"kind": "send", "receiver": "wxid_s", "text": "legacy"}])
+        with self.svc.store.tx(immediate=True) as db:
+            db.execute("UPDATE jobs SET account_wxid=NULL")
+        self.svc.run_pending_once()
+        self.assertEqual(self.app.sent, [])
+        row = self.svc.jobs(limit=10)["data"][0]
+        self.assertEqual(row["status"], "queued")
+        self.assertIn("before the account was recorded", row["note"] or "")
+
+
 class WatchdogTests(Base):
     def at(self, hour, minute=0, day=27):
         self.clock.t = datetime(2026, 10, day, hour, minute, tzinfo=timezone.utc).timestamp()
