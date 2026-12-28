@@ -13,6 +13,7 @@ A fake worker stands in for the Weixin UI, so nothing is sent.  Each "refused"
 test has a counterpart where the same request gets through: a request that was
 only refused because its body is wrong would fail there.
 """
+import base64
 import hashlib
 import importlib.util
 import json
@@ -61,6 +62,14 @@ COMMAND = {"confirmation": "USER_COMMAND", "userCommandSeq": "s:1:0:1"}
 WRITES = {
     "/v1/messages/text": (
         {"receiver": "wxid_a", "text": "hi", "textSha256": hashlib.sha256(b"hi").hexdigest()}, "send_text"),
+    "/v1/messages/file": (
+        {"receiver": "wxid_a", "fileName": "note.txt",
+         "contentBase64": base64.b64encode(b"hi").decode("ascii"),
+         "fileSha256": hashlib.sha256(b"hi").hexdigest()}, "send_file"),
+    "/v1/messages/image": (
+        {"receiver": "wxid_a", "fileName": "shot.png",
+         "contentBase64": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii"),
+         "fileSha256": hashlib.sha256(b"\x89PNG\r\n\x1a\n").hexdigest()}, "send_file"),
     "/v1/messages/text-at": (
         {"groupId": GROUP, "text": "hi", "atUsernames": ["wxid_a"], "confirmation": "USER_COMMAND"},
         "agentx_send_at"),

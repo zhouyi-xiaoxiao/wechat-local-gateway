@@ -41,8 +41,11 @@ const server = http.createServer(async (request, response) => {
       if (body.receiver.endsWith('@chatroom') && !body.confirmation) {
         return refuse(400, { status: 'rejected', error: 'group sends require a confirmation field (1-64 chars)' });
       }
-      if (body.textSha256 !== TEXT_SHA256) {
+      if (url.pathname === '/v1/messages/text' && body.textSha256 !== TEXT_SHA256) {
         return refuse(400, { error: 'X-Text-SHA256 does not match the received UTF-8 text' });
+      }
+      if ((url.pathname === '/v1/messages/file' || url.pathname === '/v1/messages/image') && !body.fileSha256) {
+        return refuse(400, { error: 'X-File-SHA256 is required' });
       }
       if (key.includes('paused')) return refuse(423, { status: 'blocked', error: 'writes are paused' });
       return refuse(200, { status: 'verified', idempotency_key: key });
@@ -151,11 +154,82 @@ try {
     assert.equal(paused.failed, true);
     assert.match(paused.text, /refused the send \(blocked\): writes are paused/);
     assert.deepEqual(calls.get(paused.key), { POST: 1, GET: 0 });
+
+    // Without WECHAT_MCP_FILE_ROOT, filePath must be refused (blocks local secret exfiltration)
+    const blockedKey = `gateway-rules-no-root-${'k'.repeat(16)}`;
+    const blockedRes = await client.callTool({
+      name: 'wechat_send_file',
+      arguments: { receiver: 'wxid_a', filePath: path.join(runtime, 'api-key.txt'), idempotencyKey: blockedKey }
+    });
+    assert.equal(Boolean(blockedRes.isError), true);
+    assert.match(blockedRes.content[0].text, /WECHAT_MCP_FILE_ROOT/);
+
+    // Invalid base64 must be refused strictly
+    const badB64Res = await client.callTool({
+      name: 'wechat_send_file',
+      arguments: { receiver: 'wxid_a', fileName: 'x.txt', contentBase64: 'not@valid!b64', idempotencyKey: `gateway-rules-b64-${'l'.repeat(16)}` }
+    });
+    assert.equal(Boolean(badB64Res.isError), true);
+    assert.match(badB64Res.content[0].text, /strict base64/);
+
+    // With WECHAT_MCP_FILE_ROOT set to a dedicated outbox dir, valid files inside it work,
+    // while files outside it or inside runtimeHome or with disallowed source extensions are refused.
+    const outbox = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-mcp-outbox-'));
+    const samplePng = path.join(outbox, 'shot.png');
+    const secretKeyFile = path.join(outbox, 'id_rsa');
+    fs.writeFileSync(samplePng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    fs.writeFileSync(secretKeyFile, 'PRIVATE');
+    const outboxClient = new Client({ name: 'mcp-outbox-test', version: '1.0.0' });
+    await outboxClient.connect(new StdioClientTransport({
+      command: process.execPath, args: [modulePath], stderr: 'inherit',
+      env: { ...process.env, WECHAT_MCP_TEST_MODE: '', WECHAT_MCP_FILE_ROOT: outbox }
+    }));
+    try {
+      const imgKey = `gateway-rules-img-${'m'.repeat(16)}`;
+      const imgRes = await outboxClient.callTool({
+        name: 'wechat_send_image',
+        arguments: { receiver: 'wxid_a', filePath: samplePng, idempotencyKey: imgKey }
+      });
+      assert.equal(Boolean(imgRes.isError), false, imgRes.content[0].text);
+      assert.equal(bodies.get(imgKey).fileName, 'shot.png');
+      assert.equal(bodies.get(imgKey).fileSha256.length, 64);
+
+      // Renaming an extensionless secret file to notes.txt must still be refused
+      const renameRes = await outboxClient.callTool({
+        name: 'wechat_send_file',
+        arguments: { receiver: 'wxid_a', filePath: secretKeyFile, fileName: 'notes.txt', idempotencyKey: `gateway-rules-ext-${'o'.repeat(16)}` }
+      });
+      assert.equal(Boolean(renameRes.isError), true);
+      assert.match(renameRes.content[0].text, /Source file extension/);
+
+      // Reading api-key.txt from gateway runtimeHome must be refused
+      const keyRes = await outboxClient.callTool({
+        name: 'wechat_send_file',
+        arguments: { receiver: 'wxid_a', filePath: path.join(runtime, 'api-key.txt'), idempotencyKey: `gateway-rules-home-${'p'.repeat(16)}` }
+      });
+      assert.equal(Boolean(keyRes.isError), true);
+      assert.match(keyRes.content[0].text, /runtime directory|WECHAT_MCP_FILE_ROOT/);
+    } finally {
+      await outboxClient.close();
+      fs.rmSync(outbox, { recursive: true, force: true });
+    }
+
+    const pdfKey = `gateway-rules-pdf-${'n'.repeat(16)}`;
+    const pdfRes = await client.callTool({
+      name: 'wechat_send_file',
+      arguments: {
+        receiver: 'wxid_a', fileName: 'notice.pdf',
+        contentBase64: Buffer.from('%PDF-1.4').toString('base64'),
+        idempotencyKey: pdfKey
+      }
+    });
+    assert.equal(Boolean(pdfRes.isError), false, pdfRes.content[0].text);
+    assert.equal(bodies.get(pdfKey).fileName, 'notice.pdf');
   } finally {
     await client.close();
   }
 
-  process.stdout.write('MCP_BEHAVIOR_TEST=PASS scenarios=9\n');
+  process.stdout.write('MCP_BEHAVIOR_TEST=PASS scenarios=11\n');
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(runtime, { recursive: true, force: true });

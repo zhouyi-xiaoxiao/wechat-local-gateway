@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.2.0 — 2026-12-28
+
+- 新增图片与文档发送接口 `POST /v1/messages/image` 和 `POST /v1/messages/file`：支持发送常见图片（`png / jpg / jpeg / gif / webp / bmp`）与文档（`pdf / zip / docx / xlsx / pptx / txt / csv / md`，≤50 MB），走微信 4.x 原生“发送文件”对话框（无剪贴板、无鼠标光标占用），支持 `Idempotency-Key`、`X-File-SHA256`、`Prefer: respond-async`、每日发送配额、群聊 `confirmation` 与临时文件自动清理。
+- 新增图片消息（`local_type=3`）服务端回读校验，支持按 `md5` / `originsourcemd5` / `hdmd5` 与发后本机原发确认。
+- MCP 服务器新增 `wechat_send_image` 和 `wechat_send_file` 工具（支持本地 `filePath` 或 `contentBase64` + `fileName`）。
+- `GET /v1/capabilities` 新增 `write.files`、`write.images`、`write.fileExtensions` 与 `write.imageExtensions`。
 ## 1.1.0
 
 ### 变化

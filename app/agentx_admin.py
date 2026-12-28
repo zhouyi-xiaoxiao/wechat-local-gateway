@@ -106,6 +106,8 @@ MUTE_COMMAND_MAX_AGE_SECONDS = 600
 
 WRITE_PATHS = {
     "/v1/messages/text": ("send", "receiver"),
+    "/v1/messages/file": ("send", "receiver"),
+    "/v1/messages/image": ("send", "receiver"),
     "/v1/sessions/pin": ("pin", "chatId"),
     "/v1/sessions/mute": ("mute", "chatId"),
     "/v1/contacts/remark": ("remark", "username"),
@@ -125,7 +127,7 @@ FINAL_JOB_STATES = ("done", "failed", "unknown", "conflict", "rejected", "cancel
 RESERVATION_STALE_SECONDS = 180
 AUDIT_RESERVED_KEYS = frozenset({"seq", "ts", "event", "prev"})
 AUDIT_FORBIDDEN_KEYS = frozenset({
-    "text", "content", "remark", "description", "message", "body", "payload",
+    "text", "content", "contentBase64", "fileName", "remark", "description", "message", "body", "payload",
     "expectedRemark", "expectedDescription", "confirmation", "phone", "summary",
 })
 
@@ -348,14 +350,14 @@ def send_result_fields(result) -> dict:
     status = str(result.get("status") or "")
     out = {"seq": None, "verified": status == "verified"}
     if readback:
-        seq = readback.get("sort_seq", readback.get("seq"))
+        seq = readback.get("sort_seq", readback.get("sortSeq", readback.get("seq")))
         try:
             out["seq"] = int(seq) if seq not in (None, "", 0) else None
         except (TypeError, ValueError):
             out["seq"] = None
-        out["localId"] = readback.get("local_id")
-        out["serverId"] = readback.get("server_id")
-        out["messageTime"] = readback.get("timestamp")
+        out["localId"] = readback.get("local_id", readback.get("localId"))
+        out["serverId"] = readback.get("server_id", readback.get("serverId"))
+        out["messageTime"] = readback.get("timestamp", readback.get("createTime"))
         out["messageShard"] = readback.get("messageShard")
     return out
 

@@ -4,7 +4,7 @@
 
 > English summary below.
 
-把 **Windows 上已登录的微信 4.x 桌面版** 包装成一个只在本机可访问的 REST + MCP 接口，让你自己的脚本或任何支持 MCP 的 AI 助手能**读取**聊天、联系人、群成员、历史消息和附件元数据；默认就能**发送文本**、改备注、置顶等，也可以把写入关掉，只保留读取。
+把 **Windows 上已登录的微信 4.x 桌面版** 包装成一个只在本机可访问的 REST + MCP 接口，让你自己的脚本或任何支持 MCP 的 AI 助手能**读取**聊天、联系人、群成员、历史消息和附件元数据；默认就能**发送文本、图片和文件**、改备注、置顶等，也可以把写入关掉，只保留读取。
 
 底层使用社区库 [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica)（SQLCipher 本地库读取 + UIA 界面自动化）。本项目在它之上加了：本机鉴权（读写 / 只读两把密钥）、幂等发送账本、发送后回读确认、限速和每日配额、写入总闸、自检、MCP 服务器。
 
@@ -25,6 +25,7 @@
 | 历史和增量 | `GET /v1/history`、`/v1/messages/changes`、`/v1/recent`、`/v1/search` | 只读 |
 | 附件 | `GET /v1/attachments`、`/v1/files`（只返回已下载且校验通过的文件） | 只读 |
 | 发送文本 | `POST /v1/messages/text`（幂等键 + 文字哈希 + 发后回读） | 读写 |
+| 发送图片 / 文件 | `POST /v1/messages/image`、`POST /v1/messages/file`（幂等键 + 文件 SHA-256 + 发后回读，≤50 MB） | 读写 |
 | 助理功能 | 备注、置顶、免打扰、标签、拉群等（见 `docs/API.md`） | 读写；建群、免打扰、群里 @ 人、加好友、邀请进群还要带确认字段 |
 
 完整接口说明见 [`docs/API.md`](docs/API.md)。`GET /v1/capabilities` 会实时告诉你当前哪些读写可用。
@@ -37,7 +38,7 @@
 |---|---|---|
 | 只有本机能连 | `bind` 只接受 `127.0.0.1`，写成别的网关不启动 | `LoopbackOnlyTests` |
 | 默认可以写 | 没有 `config.json`、没写 `allowLegacyUiWrites`、照抄示例配置，都可以发消息；只有 JSON 的 `false` 才关掉写入 | `WritesOnByDefaultTests` |
-| 写入总闸 | `allowLegacyUiWrites` 关着时，11 个写接口、写队列 `POST /v1/jobs` 和会试填备注的检查接口都返回 503，不碰微信窗口，也不会留到以后执行。带 `Prefer: respond-async` 的发消息先回 202，随后记为失败，同样不会发 | `MasterSwitchTests`、`JobQueueTests` |
+| 写入总闸 | `allowLegacyUiWrites` 关着时，13 个写接口（含发文本 / 图片 / 文件）、写队列 `POST /v1/jobs` 和会试填备注的检查接口都返回 503，不碰微信窗口，也不会留到以后执行。带 `Prefer: respond-async` 的发消息先回 202，随后记为失败，同样不会发 | `MasterSwitchTests`、`JobQueueTests` |
 | 只认你的账号 | 填了 `ownerWxid` 时，登录的账号不是它，写入返回 423；`ownerWxid` 留空时，这台电脑上当前登录的账号就是主人 | `OwnerAccountTests` |
 | 只读密钥不能写 | 用只读密钥调写接口返回 403 | `ReadOnlyKeyTests` |
 | 每日上限 | 到了上限返回 429，并告诉你多久以后再试；上限不能设成 0 或负数来取消 | `DailyLimitTests` |
@@ -114,6 +115,20 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:3211/v1/messages/text -Head
 
 返回里 `status` 为 `verified` 表示已发出并回读确认。发到群（`…@chatroom`）时正文还要写 `confirmation`，说明是谁同意发的。同一个 `Idempotency-Key` 重复提交不会再发一次。 `Idempotency-Key` 要 16 到 200 个字符；重试同一条消息时沿用原来的 key。刚启动、第一次登录检查还没完成时返回 423，稍等再试。
 
+发一张图片（如截图）或文档给自己的“文件传输助手”（用读写密钥 `api-key.txt`）：
+
+```powershell
+$w = (Get-Content -Raw .\api-key.txt).Trim()
+$file = "C:\path\to\screenshot.png"   # 也支持 jpg/jpeg/gif/webp/bmp，或 /v1/messages/file 发 pdf/docx/xlsx/pptx/zip/txt/csv/md
+$bytes = [IO.File]::ReadAllBytes($file)
+$sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "").ToLower()
+$b64 = [Convert]::ToBase64String($bytes)
+$body = [Text.Encoding]::UTF8.GetBytes((@{ receiver = "filehelper"; fileName = [IO.Path]::GetFileName($file); contentBase64 = $b64; fileSha256 = $sha } | ConvertTo-Json -Compress))
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:3211/v1/messages/image -Headers @{ Authorization = "Bearer $w"; "Idempotency-Key" = "img-test-0001-filehelper"; "X-File-SHA256" = $sha } -ContentType "application/json; charset=utf-8" -Body $body
+```
+
+需要“文字 + 图片/文档”一起发通知时，依次用不同的 `Idempotency-Key` 调用 `POST /v1/messages/text` 和 `POST /v1/messages/image`（或 `/v1/messages/file`）即可；发到群（`…@chatroom`）时同样在正文加 `confirmation`。支持格式：图片 `png / jpg / jpeg / gif / webp / bmp`，文档 `pdf / zip / docx / xlsx / pptx / txt / csv / md`，单文件最大 50 MB（走微信原生“发送文件”对话框，不占用系统剪贴板或鼠标光标）。
+
 想开机自动运行：在“任务计划程序”里新建任务，触发器选“登录时”，操作运行 `app\start-gateway.ps1`，并勾选“只在用户登录时运行”。
 
 ### 接入 AI（MCP）
@@ -123,7 +138,7 @@ cd app
 npm ci
 ```
 
-在你的 MCP 客户端里添加一个 stdio 服务器：命令 `node`，参数 `<项目路径>\app\src\mcp-server.mjs`，环境变量 `WECHAT_GATEWAY_URL=http://127.0.0.1:3211`、`WECHAT_GATEWAY_API_KEY=<只读或读写密钥>`。之后 AI 就能调用 `wechat_status`、`wechat_list_chats`、`wechat_read_history` 等工具；能写微信的只有 `wechat_send_text`，要用读写密钥，写入被关掉时它也会被拒绝。一个常见用法：每天让 AI 读取指定群/私聊的增量消息，生成摘要和待办。
+在你的 MCP 客户端里添加一个 stdio 服务器：命令 `node`，参数 `<项目路径>\app\src\mcp-server.mjs`，环境变量 `WECHAT_GATEWAY_URL=http://127.0.0.1:3211`、`WECHAT_GATEWAY_API_KEY=<只读或读写密钥>`。之后 AI 就能调用 `wechat_status`、`wechat_list_chats`、`wechat_read_history` 等工具；能写微信的有 `wechat_send_text`、`wechat_send_image` 和 `wechat_send_file`，都要用读写密钥，写入被关掉时会被拒绝（若要让 MCP 通过本机 `filePath` 发文件，需显式设置环境变量 `WECHAT_MCP_FILE_ROOT` 指向专用的外发目录，否则只能传 `contentBase64`）。一个常见用法：每天让 AI 读取指定群/私聊的增量消息，生成摘要和待办。
 
 ### 从另一台电脑访问
 
@@ -162,14 +177,14 @@ python -m unittest discover -s tests      # 自检程序，126 条
   - 有人把昵称改成“文件传输助手”，他的聊天正开着，微信又没接住切换聊天的那次点击，或者两秒还没切过去：发给自己“文件传输助手”的消息会进他的聊天。
   - 只有你和另一个人、又没起名的群，标题可能就是那个人的名字：这个群正开着，或者会话列表里只看得到它、看不到那个人时，发给那个人（或同名的人）的消息可能进群里。
   - 有个聊天只在会话列表里，本机通讯录数据里没有它的记录，网关就不知道它叫什么。它和收件人同名，又正开着，或者会话列表里只看得到它、看不到收件人时，消息会进那个聊天。
-- 不支持发送文件 / 图片；附件只能读取本机已下载的文件。
+- 发送图片和文件走微信 4.x 原生“发送文件”对话框，支持图片（`png/jpg/jpeg/gif/webp/bmp`）和常见文档（`pdf/zip/docx/xlsx/pptx/txt/csv/md`），单文件最大 50 MB；附件读取仍只返回本机已下载的文件。
 - 历史只限本机数据库里同步过的部分，不等于云端完整记录。
 
 ---
 
 ## English summary
 
-**WeChat Local Gateway** exposes a logged-in **WeChat 4.x for Windows** desktop client as a loopback-only REST + MCP API, so your own scripts or AI agents can read chats, contacts, group members, history and attachment metadata, and, with writes on by default, send text messages and manage remarks, labels and pins. It builds on the community library [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica) and adds API-key auth (read/write and read-only keys), an idempotent send ledger with read-back verification, rate limits, a global write switch, a self-test and an MCP server.
+**WeChat Local Gateway** exposes a logged-in **WeChat 4.x for Windows** desktop client as a loopback-only REST + MCP API, so your own scripts or AI agents can read chats, contacts, group members, history and attachment metadata, and, with writes on by default, send text, images, and files and manage remarks, labels and pins. It builds on the community library [wechatauto-replica](https://github.com/fanyuantaier/wechatauto-replica) and adds API-key auth (read/write and read-only keys), an idempotent send ledger with read-back verification, rate limits, a global write switch, a self-test and an MCP server.
 
 Quick start (Windows, Python 3.12): `py -3.12 -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt`, copy `config.example.json` to `config.json`, run `.venv\Scripts\python.exe app\gateway.py`, then call `http://127.0.0.1:3211/v1/status` with the key from `read-api-key.txt`. See `docs/API.md` (Chinese) for all endpoints.
 

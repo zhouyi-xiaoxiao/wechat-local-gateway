@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -12,12 +13,14 @@ import os
 import queue
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import uuid
 import ctypes
 from contextlib import contextmanager
 from contextlib import nullcontext as contextlib_nullcontext
@@ -30,7 +33,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import psutil
 
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.3.0"
 BRIDGE_VERSION = "wechatauto-replica/1.1.9"
 OUTBOUND_PENDING_STALE_SECONDS = 300
 # P1 2026-11-09: no longer a pin.  The running build is discovered from the
@@ -42,6 +45,22 @@ LEGACY_PINNED_WECHAT_BUILD = EXPECTED_WECHAT_VERSION
 DEFAULT_HOME = Path(__file__).resolve().parent.parent
 RUNTIME_HOME = Path(os.environ.get("WECHAT_GATEWAY_HOME", DEFAULT_HOME)).resolve()
 CONFIG_PATH = RUNTIME_HOME / "config.json"
+FILE_SEND_ROOT = RUNTIME_HOME / "native-files" / "uploads"
+FILE_SEND_MAX_BYTES = 50 * 1024 * 1024
+FILE_UPLOAD_BODY_MAX_BYTES = 70_000_000
+FILE_SEND_EXTENSIONS = frozenset({"pdf", "zip", "docx", "xlsx", "pptx", "txt", "csv", "md"})
+FILE_SEND_IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "gif", "webp", "bmp"})
+FILE_UPLOAD_PATHS = frozenset({"/v1/messages/file", "/v1/messages/image"})
+FILE_STAGE_STALE_SECONDS = 3600
+WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when an HTTP request body exceeds the route size limit."""
 API_KEY_PATH = RUNTIME_HOME / "api-key.txt"
 READ_API_KEY_PATH = RUNTIME_HOME / "read-api-key.txt"
 ARCHIVE_PATH = RUNTIME_HOME / "state" / "wechat-archive.sqlite3"
@@ -121,6 +140,93 @@ def canonical_text_bytes(value: str) -> tuple[str, bytes]:
     if raw.decode("utf-8", "strict") != text:
         raise ValueError("text failed strict UTF-8 round-trip")
     return text, raw
+
+
+def _has_valid_image_magic(ext: str, raw: bytes) -> bool:
+    if ext == "png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in ("jpg", "jpeg"):
+        return raw.startswith(b"\xff\xd8\xff")
+    if ext == "gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if ext == "webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    if ext == "bmp":
+        return raw.startswith(b"BM")
+    return False
+
+
+def _sweep_stale_api_uploads(max_age_seconds: int = FILE_STAGE_STALE_SECONDS) -> None:
+    try:
+        api_root = FILE_SEND_ROOT / "api"
+        if not api_root.is_dir():
+            return
+        cutoff = time.time() - max_age_seconds
+        for child in api_root.iterdir():
+            try:
+                if child.is_dir() and child.stat().st_mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def file_request_digest(file_name: str, file_sha256: str) -> str:
+    return hashlib.sha256(
+        f"file\0{file_name}\0{str(file_sha256).casefold()}".encode("utf-8", "strict")
+    ).hexdigest()
+
+
+def validate_file_send_inputs(
+    receiver: str,
+    file_name: str,
+    content_base64: str,
+    idempotency_key: str,
+    expected_sha256: str | None,
+    *,
+    image_only: bool = False,
+) -> tuple[str, bytes, str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_@.:-]{3,160}", receiver):
+        raise ValueError("Receiver must be one exact wxid or chatroom id")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{16,200}", idempotency_key or ""):
+        raise ValueError("A 16 to 200 character idempotency key is required")
+    if not isinstance(file_name, str):
+        raise ValueError("fileName is required")
+    name = file_name
+    ext = Path(name).suffix.lower().lstrip(".")
+    allowed = FILE_SEND_IMAGE_EXTENSIONS if image_only else (FILE_SEND_EXTENSIONS | FILE_SEND_IMAGE_EXTENSIONS)
+    stem = name.split(".", 1)[0].rstrip(" .").casefold()
+    if (
+        not name
+        or len(name) > 120
+        or name.startswith(".")
+        or name != name.strip()
+        or name[-1:] == "."
+        or "%" in name
+        or stem in WINDOWS_RESERVED_STEMS
+        or re.search(r'[\x00-\x1f\x7f<>:"/\\|?*]', name)
+        or ext not in allowed
+    ):
+        kind_label = "image" if image_only else "file or image"
+        raise ValueError(f"Unsupported {kind_label} name or extension (allowed: {', '.join(sorted(allowed))})")
+    if not isinstance(content_base64, str) or not content_base64.strip():
+        raise ValueError("contentBase64 is required")
+    compact_b64 = re.sub(r"\s+", "", content_base64)
+    try:
+        raw = base64.b64decode(compact_b64, validate=True)
+    except Exception as exc:
+        raise ValueError("contentBase64 must be valid base64") from exc
+    if not 0 < len(raw) <= FILE_SEND_MAX_BYTES:
+        raise ValueError(f"File size must be between 1 and {FILE_SEND_MAX_BYTES} bytes")
+    if image_only and not _has_valid_image_magic(ext, raw):
+        raise ValueError(f"Decoded bytes do not match a valid {ext.upper()} image header")
+    digest = hashlib.sha256(raw).hexdigest()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256 or ""):
+        raise ValueError("X-File-SHA256 (or fileSha256/sha256) is required for file integrity verification")
+    if not secrets.compare_digest(digest, str(expected_sha256).casefold()):
+        raise ValueError("X-File-SHA256 does not match the decoded file bytes")
+    return name, raw, digest, file_request_digest(name, digest)
 
 
 def text_sha256(value: str) -> str:
@@ -730,7 +836,9 @@ class Archive:
                 "agentxOps": agentx}
 
     def begin_send(self, key: str, receiver: str, text: str):
-        digest = text_sha256(text)
+        return self.begin_send_digest(key, receiver, text_sha256(text))
+
+    def begin_send_digest(self, key: str, receiver: str, digest: str):
         with self._lock, self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
@@ -1040,7 +1148,9 @@ class Archive:
         return bool(row) and (row["operation"] != operation or row["body_sha256"] != digest)
 
     def peek_send_conflict(self, key: str, receiver: str, text: str) -> bool:
-        digest = text_sha256(text)
+        return self.peek_send_digest_conflict(key, receiver, text_sha256(text))
+
+    def peek_send_digest_conflict(self, key: str, receiver: str, digest: str) -> bool:
         with self._lock, self._db() as db:
             row = db.execute(
                 "SELECT receiver, body_sha256 FROM outbound_requests WHERE idempotency_key=?", (key,)
@@ -1097,7 +1207,7 @@ WRITE_PATH_ALIASES = {"/v1/contacts/phones": "/v1/contacts/phone"}
 # They have their own plan/preflight/execute modes, ledger and limits; execute
 # additionally needs the owner's hand-typed filehelper command (USER_COMMAND).
 SOCIAL_PATHS = {"/v1/contacts/friend-requests": "friendAdd", "/v1/groups/invite": "groupInvite"}
-GATED_WRITE_PATHS = (frozenset(AGENTX_WRITE_PATHS) | {"/v1/messages/text", "/v1/groups"}
+GATED_WRITE_PATHS = (frozenset(AGENTX_WRITE_PATHS) | {"/v1/messages/text", "/v1/messages/file", "/v1/messages/image", "/v1/groups"}
                      | frozenset(SOCIAL_PATHS))
 USER_COMMAND_CONFIRMATION = "USER_COMMAND"
 USER_COMMAND_PATHS = frozenset({"/v1/sessions/mute", "/v1/messages/text-at"})
@@ -2384,7 +2494,10 @@ class GatewayState:
                     "queueable": False,
                 },
                 "labelWrites": "managed label ids only; allowExisting=true (direct full-key request) for others",
-                "files": False,
+                "files": native_write_ready,
+                "images": native_write_ready,
+                "fileExtensions": sorted(FILE_SEND_EXTENSIONS),
+                "imageExtensions": sorted(FILE_SEND_IMAGE_EXTENSIONS),
                 "backend": "native-weixin-uia-windowmessage"
                 if native_write_ready else None,
                 "legacyUiWriterEnabled": self.allow_legacy_ui_writes,
@@ -3307,6 +3420,159 @@ class GatewayState:
             result = {**result, **extra}
         return result
 
+    def _run_send_file(
+        self,
+        receiver: str,
+        file_name: str,
+        raw_bytes: bytes,
+        file_sha256: str,
+        idempotency_key: str,
+    ):
+        stage_dir = None
+        keep_staged = False
+        _sweep_stale_api_uploads()
+        with self.send_lock:
+            self.send_in_progress.set()
+            stage = "connection_preflight"
+            try:
+                if not self.allow_legacy_ui_writes:
+                    raise BridgeWorkerError(
+                        "Legacy UI send is disabled; protocol860 background backend is required",
+                        details={
+                            "stage": "backend_gate",
+                            "dispatchAttempted": False,
+                            "backend": "protocol860_hybrid",
+                            "usesUiAutomation": False,
+                        },
+                    )
+                self._require_connected()
+                if self.phase != "connected":
+                    raise RuntimeError(
+                        "Native Weixin UI session is unavailable; profile reads remain available"
+                    )
+                expected_wxid = (
+                    str(self.config.get("ownerWxid") or "").strip()
+                    or str(self.account or "").strip()
+                )
+                if not expected_wxid:
+                    raise BridgeWorkerError(
+                        "Signed-in Weixin account wxid is not yet known",
+                        details={"stage": "account_gate", "dispatchAttempted": False},
+                    )
+                stage = "stage_upload"
+                stage_dir = FILE_SEND_ROOT / "api" / uuid.uuid4().hex
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                staged_path = (stage_dir / file_name).resolve()
+                staged_path.write_bytes(raw_bytes)
+                stage = "bridge_worker"
+                self._send_started_at = int(time.time()) - 5
+                strict_build = bool(self.config.get("strictFileBuildAllowlist"))
+                with self.worker_priority("send"):
+                    result = self._worker(
+                        "send_file",
+                        {
+                            "receiver": receiver,
+                            "path": str(staged_path),
+                            "fileName": file_name,
+                            "sha256": file_sha256,
+                            "expectedWxid": expected_wxid,
+                            "allowImages": True,
+                            "allowWeixin4": not strict_build,
+                        },
+                        timeout=120,
+                    )
+                if result.get("verified"):
+                    completed = self.archive.update_send(
+                        idempotency_key, "verified", 0, result
+                    )
+                    if getattr(self, "events", None) is not None:
+                        self.events.trigger()
+                    return {"replayed": False, **completed, "verification": result}
+                keep_staged = True
+                completed = self.archive.update_send(
+                    idempotency_key, "indeterminate", 2, result
+                )
+                return {"replayed": False, **completed, "verification": result}
+            except BridgeWorkerError as exc:
+                attempted = exc.details.get("dispatchAttempted")
+                status = "failed_retryable" if attempted is False else "indeterminate"
+                keep_staged = status == "indeterminate"
+                code = 1 if status == "failed_retryable" else 2
+                completed = self.archive.update_send(
+                    idempotency_key,
+                    status,
+                    code,
+                    {"error": str(exc), "bridge": exc.details},
+                )
+                return {"replayed": False, **completed, "error": str(exc)}
+            except Exception as exc:
+                status = (
+                    "failed_retryable"
+                    if stage in ("connection_preflight", "stage_upload")
+                    else "indeterminate"
+                )
+                keep_staged = status == "indeterminate"
+                code = 1 if status == "failed_retryable" else 2
+                completed = self.archive.update_send(
+                    idempotency_key,
+                    status,
+                    code,
+                    {"error": f"{type(exc).__name__}: {exc}", "stage": stage},
+                )
+                LOG.exception("Unexpected file send failure")
+                return {"replayed": False, **completed, "error": str(exc)}
+            finally:
+                if stage_dir is not None and not keep_staged:
+                    try:
+                        shutil.rmtree(stage_dir, ignore_errors=True)
+                    except Exception:
+                        pass
+                self.send_in_progress.clear()
+
+    def send_file(
+        self,
+        receiver: str,
+        file_name: str,
+        content_base64: str,
+        idempotency_key: str,
+        *,
+        expected_sha256: str | None = None,
+        image_only: bool = False,
+        respond_async: bool = False,
+    ):
+        name, raw_bytes, file_sha256, request_digest = validate_file_send_inputs(
+            receiver,
+            file_name,
+            content_base64,
+            idempotency_key,
+            expected_sha256,
+            image_only=image_only,
+        )
+        prior, should_send = self.archive.begin_send_digest(
+            idempotency_key, receiver, request_digest
+        )
+        if not should_send:
+            return {"replayed": True, **prior}
+        if respond_async:
+            thread = threading.Thread(
+                target=self._run_send_file,
+                args=(receiver, name, raw_bytes, file_sha256, idempotency_key),
+                name=f"WeChatFileSend-{idempotency_key[-12:]}",
+                daemon=True,
+            )
+            try:
+                thread.start()
+            except Exception as exc:
+                failed = self.archive.update_send(
+                    idempotency_key,
+                    "failed_retryable",
+                    1,
+                    {"error": f"{type(exc).__name__}: {exc}", "stage": "thread_start"},
+                )
+                return {"replayed": False, **failed, "error": str(exc)}
+            return {"replayed": False, "accepted": True, **prior}
+        return self._run_send_file(receiver, name, raw_bytes, file_sha256, idempotency_key)
+
     def _run_group_create(self, members: list[dict], idempotency_key: str):
         with self.group_lock:
             self.group_in_progress.set()
@@ -3528,16 +3794,35 @@ class Handler(BaseHTTPRequestHandler):
         self.auth_role = role
         return True
 
-    def _drain_body(self):
+    def _drain_body(self, max_bytes: int = 1_000_000):
+        raw_len = self.headers.get("Content-Length")
         try:
-            length = bounded_int(self.headers.get("Content-Length"), 0, 0, 1_000_000)
+            parsed_len = int(raw_len) if raw_len is not None else 0
         except ValueError:
+            self.close_connection = True
             return
-        if length:
-            self.rfile.read(length)
+        if parsed_len > max_bytes or parsed_len < 0:
+            self.close_connection = True
+            return
+        if parsed_len:
+            self.rfile.read(parsed_len)
 
-    def _body(self):
-        length = bounded_int(self.headers.get("Content-Length"), 0, 0, 1_000_000)
+    def _body(self, max_bytes: int = 1_000_000):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is not None:
+            try:
+                parsed_len = int(raw_len)
+            except ValueError as exc:
+                self.close_connection = True
+                raise ValueError("Invalid Content-Length header") from exc
+            if parsed_len < 0:
+                self.close_connection = True
+                raise ValueError("Invalid Content-Length header")
+            if parsed_len > max_bytes:
+                raise PayloadTooLargeError(f"Request body exceeds {max_bytes} byte limit")
+            length = parsed_len
+        else:
+            length = 0
         raw = self.rfile.read(length)
         try:
             decoded = (raw or b"{}").decode("utf-8", "strict")
@@ -3836,6 +4121,17 @@ class Handler(BaseHTTPRequestHandler):
                         canonical_text(msgtext_fix(canonical_text(body["text"]),
                                                    msgtext_raw_requested(body, self.headers))[0])):
                 raise ValueError("Idempotency key was already used for a different send")
+        elif path in FILE_UPLOAD_PATHS:
+            kind = "send"
+            target = str(body.get("receiver") or "").strip() or None
+            expected_sha = (
+                self.headers.get("X-File-SHA256")
+                or str(body.get("fileSha256") or body.get("sha256") or "")
+            )
+            file_name = str(body.get("fileName") or "")
+            if target and AGENTX_KEY_RE.fullmatch(key) and file_name and re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha):
+                if app.archive.peek_send_digest_conflict(key, target, file_request_digest(file_name, expected_sha)):
+                    raise ValueError("Idempotency key was already used for a different send")
         else:
             kind, target = "groupCreate", None
         batch = body.get("batch")
@@ -3924,6 +4220,37 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 return 202, result, headers
             return 200, result, None
+        if path in FILE_UPLOAD_PATHS:
+            respond_async = "respond-async" in self.headers.get("Prefer", "").casefold()
+            expected_sha = (
+                self.headers.get("X-File-SHA256")
+                or str(body.get("fileSha256") or body.get("sha256") or "")
+            )
+            result = self.app.send_file(
+                str(body.get("receiver", "")),
+                str(body.get("fileName", "")),
+                str(body.get("contentBase64", "")),
+                key,
+                expected_sha256=expected_sha,
+                image_only=(path == "/v1/messages/image"),
+                respond_async=respond_async,
+            )
+            try:
+                result.update(agentx_module("agentx_admin").send_result_fields(result))
+            except Exception:
+                LOG.exception("send_result_fields failed")
+            status = str(result.get("status") or "")
+            if status == "failed_retryable":
+                return 503, result, None
+            if status == "pending":
+                headers = None
+                if respond_async:
+                    headers = {
+                        "Preference-Applied": "respond-async",
+                        "Location": f"/v1/outbound?key={key}",
+                    }
+                return 202, result, headers
+            return 200, result, None
         if path == "/v1/groups":
             result = self.app.create_group(
                 body.get("members"),
@@ -3958,7 +4285,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._drain_body()
             if not self._require_auth(write=full_only):
                 return
-            body = self._body()
+            body = self._body(FILE_UPLOAD_BODY_MAX_BYTES if path in FILE_UPLOAD_PATHS else 1_000_000)
             admin = getattr(self.app, "admin", None)
             if admin is not None:
                 routed = admin.handle("POST", path, query, body, getattr(self, "auth_role", None),
@@ -3982,6 +4309,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(503, {"error": "search index module unavailable"})
                 return self._json(202, self.app.search_indexer.request_rebuild())
             return self._json(404, {"error": "Not found"})
+        except PayloadTooLargeError as exc:
+            self.close_connection = True
+            return self._json(413, {"error": str(exc)})
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:

@@ -4696,7 +4696,7 @@ def background_send_text(target: dict, text: str, *, probe_only: bool = False) -
 FILE_SEND_ROOT = RUNTIME_HOME / "native-files" / "uploads"
 FILE_SEND_MAX_BYTES = 50 * 1024 * 1024
 FILE_SEND_EXTENSIONS = frozenset({"pdf", "zip", "docx", "xlsx", "pptx", "txt", "csv", "md"})
-FILE_SEND_IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg"})
+FILE_SEND_IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "gif", "webp", "bmp"})
 FILE_UIA_BUILDS_PATH = RUNTIME_HOME / "native-files" / "state" / "uia-verified-builds.json"
 FILE_UIA_DEFAULT_BUILDS = {"4.2.0.9": {"images": False, "source": "probe 2026-11-08"}}
 FILE_DIALOG_STATE_PATH = RUNTIME_HOME / "state" / "uia-file-dialogs.json"
@@ -5261,46 +5261,134 @@ def background_send_file(target: dict, file_path: str, *, dry_run: bool = False)
         _restore_foreground(previous_foreground)
 
 
+def _image_message_info(content) -> dict | None:
+    """Parse a local_type=3 image XML body into {md5, originSourceMd5, hdMd5, length, hdLength}."""
+    import xml.etree.ElementTree as ElementTree
+
+    text = decode_message_content(content, "图片")
+    starts = [index for index in (text.find("<?xml"), text.find("<msg"), text.find("<img"))
+              if index >= 0]
+    if not starts:
+        return None
+    body = text[min(starts):]
+    root = None
+    for candidate in (body, body[:body.rfind("</msg>") + 6] if "</msg>" in body else None):
+        if not candidate:
+            continue
+        try:
+            root = ElementTree.fromstring(candidate)
+            break
+        except ElementTree.ParseError:
+            continue
+    if root is None:
+        return None
+    img = root if root.tag == "img" else root.find("img")
+    if img is None:
+        return None
+
+    def _clean_md5(value) -> str | None:
+        cleaned = str(value or "").strip().lower()
+        return cleaned if _HEX_MD5_RE.fullmatch(cleaned) else None
+
+    def _clean_int(value) -> int | None:
+        cleaned = str(value or "").strip()
+        return int(cleaned) if cleaned.isdigit() else None
+
+    return {
+        "md5": _clean_md5(img.attrib.get("md5") or root.findtext(".//md5")),
+        "originSourceMd5": _clean_md5(img.attrib.get("originsourcemd5")),
+        "hdMd5": _clean_md5(img.attrib.get("hdmd5") or root.findtext(".//hdmd5")),
+        "length": _clean_int(img.attrib.get("length")),
+        "hdLength": _clean_int(img.attrib.get("hdlength")),
+    }
+
+
 def _file_send_readback(db, receiver: str, file_name: str, md5: str, baseline_sequence: int,
                         wait: float = 10.0) -> dict:
-    """Poll for OUR sent file: appmsg type 6, origin_source=1, status=2, server_id<>0,
-    sort_seq > baseline, title == file_name and md5 == md5.  Read-only, short."""
+    """Poll for OUR sent file or image after ``baseline_sequence``.
+
+    Documents must match appmsg type 6 (local_type=49) with exact title and md5.
+    Images (``FILE_SEND_IMAGE_EXTENSIONS``) may be stored by Weixin as either
+    local_type=3 (native image message, matching md5/originsourcemd5/hdmd5 or
+    re-encoded locally originated server-confirmed image after baseline) or
+    local_type=49 appmsg type 6.  Read-only, short.
+    """
+    is_image = Path(file_name).suffix.lower().lstrip(".") in FILE_SEND_IMAGE_EXTENSIONS
+    type_clause = (
+        f"(local_type & {APPMSG_TYPE_MASK}) IN (3, 49)"
+        if is_image else
+        f"(local_type & {APPMSG_TYPE_MASK})=49"
+    )
     deadline = time.monotonic() + max(0.0, wait)
     polls = 0
     pending = None
     last_error = None
+    last_fallback_candidates = []
     write_rel = _message_write_shard(db)
     while True:
         polls += 1
+        pending = None
+        fallback_candidates = []
         try:
             with _open_message_shards(db, receiver, {write_rel} if write_rel else None) as (shards, table):
                 for rel, conn in shards:
                     rows = conn.execute(
                         "SELECT local_id, server_id, local_type, real_sender_id, create_time, "
                         "message_content, sort_seq, status, origin_source "
-                        f'FROM "{table}" WHERE sort_seq > ? AND (local_type & {APPMSG_TYPE_MASK})=49 '
+                        f'FROM "{table}" WHERE sort_seq > ? AND {type_clause} '
                         "AND origin_source=1 ORDER BY sort_seq ASC LIMIT 200",
                         (int(baseline_sequence),),
                     ).fetchall()
                     for row in rows:
-                        info = _file_message_info(row["message_content"])
-                        if not info or info.get("appType") != "6" or info.get("title") != file_name:
-                            continue
-                        if (info.get("md5") or "") != md5:
-                            continue
+                        row_type = int(row["local_type"] or 0) & APPMSG_TYPE_MASK
                         server_id = int(row["server_id"] or 0)
-                        if int(row["status"] or 0) == 2 and server_id != 0:
-                            return {"verified": True, "localId": int(row["local_id"]),
+                        status_val = int(row["status"] or 0)
+                        if row_type == 49:
+                            info = _file_message_info(row["message_content"])
+                            if not info or info.get("appType") != "6" or info.get("title") != file_name:
+                                continue
+                            if (info.get("md5") or "") != md5:
+                                continue
+                            if status_val == 2 and server_id != 0:
+                                return {"verified": True, "kind": "file", "matchedBy": "md5",
+                                        "localId": int(row["local_id"]),
+                                        "serverId": str(server_id), "sortSeq": int(row["sort_seq"]),
+                                        "createTime": int(row["create_time"] or 0), "fileName": file_name,
+                                        "md5": md5, "messageShard": rel, "pollCount": polls}
+                            pending = {"localId": int(row["local_id"]), "status": status_val,
+                                       "serverId": str(server_id), "messageShard": rel}
+                        elif is_image and row_type == 3:
+                            img_info = _image_message_info(row["message_content"]) or {}
+                            hashes = {h for h in (img_info.get("md5"), img_info.get("originSourceMd5"),
+                                                  img_info.get("hdMd5")) if h}
+                            exact_md5 = md5 in hashes
+                            if status_val == 2 and server_id != 0:
+                                hit = {
+                                    "verified": True, "kind": "image",
+                                    "matchedBy": "md5" if exact_md5 else "image_origin_after_baseline",
+                                    "localId": int(row["local_id"]),
                                     "serverId": str(server_id), "sortSeq": int(row["sort_seq"]),
                                     "createTime": int(row["create_time"] or 0), "fileName": file_name,
-                                    "md5": md5, "messageShard": rel, "pollCount": polls}
-                        pending = {"localId": int(row["local_id"]), "status": int(row["status"] or 0),
-                                   "serverId": str(server_id), "messageShard": rel}
+                                    "md5": md5, "imageMd5": img_info.get("md5"),
+                                    "messageShard": rel, "pollCount": polls,
+                                }
+                                if exact_md5:
+                                    return hit
+                                fallback_candidates.append(hit)
+                            else:
+                                pending = {"localId": int(row["local_id"]), "status": status_val,
+                                           "serverId": str(server_id), "kind": "image", "messageShard": rel}
+            last_fallback_candidates = fallback_candidates
         except Exception as exc:
+            last_fallback_candidates = []
             last_error = f"{type(exc).__name__}: {exc}"[:200]
         if time.monotonic() >= deadline:
             break
         time.sleep(1.0)
+    # Accept a non-exact (re-encoded) image only after polling to deadline,
+    # when there is exactly one candidate and no pending row.
+    if is_image and len(last_fallback_candidates) == 1 and pending is None:
+        return last_fallback_candidates[0]
     return {"verified": False, "pending": pending, "pollCount": polls, "lastError": last_error}
 
 
@@ -6129,10 +6217,11 @@ def execute(operation: str, payload: dict):
                                          stage="account_gate", dispatch_attempted=False)
             build = weixin_build()
             builds = uia_verified_builds()
-            if build not in builds and not (self_test or dry_run):
+            allow_weixin4 = bool(payload.get("allowWeixin4")) and bool(build and build.startswith("4."))
+            if build not in builds and not (self_test or dry_run or allow_weixin4):
                 raise SendOperationError(f"Weixin build {build} is not verified for the UI file route",
                                          stage="build_gate", dispatch_attempted=False)
-            allow_images = bool((builds.get(build) or {}).get("images"))
+            allow_images = bool(payload.get("allowImages")) or bool((builds.get(build) or {}).get("images"))
             info = _validate_send_file(str(payload.get("path") or ""),
                                        str(payload.get("sha256") or "").casefold(),
                                        str(payload.get("fileName") or ""), allow_images=allow_images)

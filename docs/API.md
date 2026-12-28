@@ -55,7 +55,9 @@ API 使用 `Authorization: Bearer <api-key>` 或 `X-API-Key`。完整密钥只�
 - `GET /v1/groups/status?key=`：读取建群幂等状态，不会重复建群
 - `POST /v1/sessions/pin`、`POST /v1/contacts/remark`、`GET /v1/ops?key=`：见上文「微信助理界面写入」
 
-文件发送接口仍未开放；当前能力矩阵会明确返回 `write.files=false`。
+- `POST /v1/messages/file`：发送一个文档或图片，JSON `{receiver, fileName, contentBase64, fileSha256?, confirmation?}`，必须带 `Idempotency-Key`（16–200 字符）和 `X-File-SHA256`（也可写成正文里的 `fileSha256` 或 `sha256`，为解码后原始字节的 SHA-256 十六进制）。支持文档 `pdf / zip / docx / xlsx / pptx / txt / csv / md` 与图片 `png / jpg / jpeg / gif / webp / bmp`，单文件上限 50 MB（请求体上限 70 MB，超限返回 413）。发到群（`…@chatroom`）时正文还要带 `confirmation`（1–64 个字）。支持 `Prefer: respond-async`（202 + `Location: /v1/outbound?key=...`），发后回读确认服务端已落库（图片按 `local_type=3`，文档按 `local_type=49` appmsg type 6），状态可用 `GET /v1/outbound?key=` 查询。
+- `POST /v1/messages/image`：与 `POST /v1/messages/file` 相同的鉴权、配额、幂等与回读机制，但只允许图片扩展名（`png / jpg / jpeg / gif / webp / bmp`），传非图片扩展名返回 400。
+- 能力矩阵 `GET /v1/capabilities` 中 `write.files`、`write.images` 在原生 UI 就绪且允许写入时为 `true`，并附带 `write.fileExtensions` 与 `write.imageExtensions`。
 
 ## 微信助理 wave 2（2026-10-28）
 
